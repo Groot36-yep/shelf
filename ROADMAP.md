@@ -3,6 +3,23 @@
 Where things stand, and what's left to do. Newest first.
 
 ## Next (not released yet)
+- **Check Video Quality…** (started, on the branch `quality-check`): heavy compression, square blocks, fizz around
+  outlines, a logo or watermark that never leaves the screen (boxed on a moment of the video), an upscaled picture.
+  Calibrated on real videos (finds a corner logo and a centred "SAMPLE", none on 8 clean episodes; upscaled 1080p
+  SpongeBob flagged), but made-up test pictures still fool it (big crisp cells read as blocks and overlays). To do:
+  make those checks hold up on any picture, then the window test.
+
+## Done (2.13.0)
+- **Fix Episodes Cut Too Early…** (⚙ menu): episodes Shelf split before this version could have the end of one playing
+  at the start of the next. It checks every episode Shelf split (from its history: where each later one's title card
+  really starts), lists the ones off and by how much, and puts them right: the seconds before the card go back to the
+  end of the episode before, losslessly (no re-encoding). The old files go to the Recycle Bin. On your Plex server both
+  new files are sent and checked first, then the old ones are set aside ("….shelf-original": Plex ignores them, Free
+  Up Space deletes them) and the new ones put in their place; a failed send changes nothing there. Plex rescans.
+  Of the 65 SpongeBob episodes split here, 7 were off (5 to 43 s).
+- **Exact cuts.** Cuts now go where they're asked even when a video's timestamps don't start at zero (a cut 0.02 s
+  before a keyframe went to the next one, 2.5 s on), using the keyframes the file itself marks; every piece's picture
+  is checked for length, and made again exactly if a copy came out off.
 - **Splitting cuts at the title card, never seconds off.** Shelf cut at the black or silent moment nearest before the
   second cartoon's card, however far back: where a show cuts straight to the card, that was a pause in the dialogue
   (To Love a Patty lost its last 27 s to Breath of Fresh Squidward). Of 37 cuts in SpongeBob seasons 5 and 6, 18 were

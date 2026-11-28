@@ -162,7 +162,15 @@ You don't have to open the video to split: a file's details offer **Split into N
 episode, after asking once.
 
 Nothing is cut until **Rename Now**. Cuts don't re-encode, so quality is untouched; your original is
-kept, and **Undo** removes the pieces. See [ROADMAP.md](ROADMAP.md) for what's next.
+kept, and **Undo** removes the pieces. A cut goes at the second episode's title card, its very first frame (or in a
+black, silent gap right before it), so nothing of one episode plays in the next. (In the rare video with no keyframe
+there, the two pieces are made again from exactly that frame, on the graphics card, at high quality.)
+
+**Fix Episodes Cut Too Early…** (⚙ menu): before 2.13 a split could cut at a pause before the card, and the end of
+one episode played at the start of the next (up to 49 s). This checks every episode Shelf split, lists those that are
+off and by how much, and puts them right without re-encoding: here (the old files to the Recycle Bin) and on your
+Plex server (the new ones sent and checked before the old ones are set aside; Free Up Space deletes those later).
+See [ROADMAP.md](ROADMAP.md) for what's next.
 
 ## Missing episodes: do you have every one?
 

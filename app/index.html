@@ -60,6 +60,7 @@
     <button type="button" role="menuitem" id="dupesBtn" hidden title="Find episodes that are in more than one file on your Plex server (one file and separate files, or two copies), and keep one of each"><span>Find Duplicate Episodes…</span></button>
     <button type="button" role="menuitem" id="missingBtn" title="See which episodes of a show you don’t have yet, in this list and on your Plex server"><span>Missing Episodes…</span></button>
     <button type="button" role="menuitem" id="convertBtn" hidden title="Make videos smaller, or into another format or size, on your graphics card. See how much smaller and how they’ll look first."><span>Convert Videos…</span></button>
+    <button type="button" role="menuitem" id="recutBtn" hidden title="Find episodes Shelf split where the end of one played at the start of the next, and put them right, here and on your Plex server"><span>Fix Episodes Cut Too Early…</span></button>
     <button type="button" role="menuitem" id="updatesNav" title="Check for a newer version of Shelf (only when you click)"><span>Check for Updates</span><span class="update-dot" id="updateDot" hidden></span></button>
     <span class="menu-sep" role="separator"></span>
     <button type="button" role="menuitem" data-open="privacy"><span>Privacy</span></button>
@@ -1067,6 +1068,25 @@
   </form>
 </dialog>
 
+<!-- Episodes Shelf split too early (before 2.12.1): the end of one played at the start of the next. Put right here and on the server. -->
+<dialog class="sheet dupes" id="recutSheet" aria-labelledby="rcTitle">
+  <form method="dialog">
+    <div class="sheet-head">
+      <span class="sv-art" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M8 7.5l12 9M8 16.5l12-9"/></svg></span>
+      <div>
+        <h2 id="rcTitle">Fix episodes cut too early</h2>
+        <p id="rcLead"></p>
+      </div>
+    </div>
+    <div class="dp-list" id="rcList"></div>
+    <p class="row-help flush" id="rcHelp">For each pair, the seconds before the second episode’s title card are moved back to the end of the first, and the second starts on its card. Nothing is re-encoded. Your old files go to the Recycle Bin. On your Plex server the old files are set aside (renamed to “….shelf-original”, which Plex ignores; Free Up Space deletes them once you’re happy), the new ones are sent and checked, and Plex rescans.</p>
+    <div class="sheet-actions">
+      <button class="pill" type="submit" value="cancel">Close</button>
+      <button class="pill pill-primary" type="button" id="rcGo">Fix</button>
+    </div>
+  </form>
+</dialog>
+
 <!-- Free up space: the files Shelf set aside on your server, deleted for good once you confirm. -->
 <dialog class="sheet dupes" id="spaceSheet" aria-labelledby="spTitle">
   <form method="dialog">
@@ -1331,6 +1351,7 @@
 <script src="js/send.js"></script>
 <script src="js/missingui.js"></script>
 <script src="js/convertui.js"></script>
+<script src="js/recutui.js"></script>
 <script src="js/transfer.js"></script>
 </body>
 </html>
