@@ -2338,7 +2338,10 @@
         var job = { titles: named.map(function (e) { return e.name; }), runtimes: named.map(function (e) { return e.runtime || 0; }), near: nearFor(i, list), show: (current(i) || {}).title || '',
           // For listening: what each episode is about, and where it is in the list.
           abouts: named.map(function (e) { return e.about || ''; }), keys: named.map(function (e) { return e.season + 'x' + e.number; }),
-          season: i.parsed.season != null ? i.parsed.season : null };
+          // The season its title cards are judged by (others must be read almost perfectly): the one Shelf found it in by
+          // its title, a card or your pick, else the name's. ("S00E01 - Christmas Who" is S02E09: its card, read as well
+          // as any, was held to season 0's bar before.)
+          season: i.episode && i.episode.season != null && /^(title|card|heard|manual|split)$/.test(i.episode.how || '') ? i.episode.season : i.parsed.season != null ? i.parsed.season : null };
         if (i.fullPath) job.path = i.fullPath; else job.remote = i.remote;
         return job;
       }), { deep: !!deepNext, followUp: !!opt.followUp });

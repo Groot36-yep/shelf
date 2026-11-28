@@ -248,7 +248,9 @@ function streamArgs(info, container, covers, codec) {
   let si = 0, pictureSubs = 0;
   info.subs.forEach((s) => {
     if (container === 'mp4' && !s.text) { pictureSubs++; return; }
-    a.push('-map', '0:' + s.stream, '-c:s:' + si, container === 'mp4' ? 'mov_text' : 'copy');
+    // (.mkv can't hold MP4's own kind of text subtitle, mov_text: copied as it is, ffmpeg stops with "Error while
+    // filtering: Function not implemented". It becomes SRT, which .mkv holds; everything else is copied.)
+    a.push('-map', '0:' + s.stream, '-c:s:' + si, container === 'mp4' ? 'mov_text' : /^(mov_text|tx3g|text)$/.test(s.codec) ? 'srt' : 'copy');
     si++;
   });
   if (pictureSubs) dropped.push(pictureSubs + (pictureSubs === 1 ? ' picture subtitle track' : ' picture subtitle tracks') + ' (MP4 can’t hold them; .mkv can)');

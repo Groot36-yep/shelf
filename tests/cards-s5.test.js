@@ -101,6 +101,44 @@ check('names numbered another way: the cartoon "it aired with" is asked about, n
   assert.ok(P.nameWasOff(resolve('SpongeBob SquarePants S05E13E14.mkv', 23.5, cards([0, 45, ['To Love A PaTty']], [1, 697, ['Brean oF FrEchH Cau-DwARD']]))));
   assert.ok(!P.nameWasOff(resolve('SpongeBob SquarePants S05E29E30.mkv', 23.5, one)));
 });
+check('a special named by a release as season 0, with its exact title: that episode, even a short title', () => {
+  // TMDB lists "Ugh" as S03E36 (24 minutes); the release named it "S00E04 - Ugh". The whole title, and no other episode
+  // with it: a match strong enough to move seasons, however short.
+  const s3 = [[3, 35, 'The Great Snail Race', 11], [3, 36, 'Ugh', 24], [3, 37, 'Krabby Land', 11], [0, 4, 'Behind the Scenes', 5]]
+    .map(([season, number, name, runtime]) => ({ season, number, name, runtime })).concat(LIST);
+  const parsed = P.parseFilename('SpongeBob SquarePants (1999) - S00E04 - Ugh [WEBDL-1080p][EAC3 2.0][h264]-RCVR.mkv');
+  const ugh = P.resolveEpisode(parsed, s3, Object.assign({}, P.detectNumbering([parsed], s3, 0), { show: SHOW, file: { minutes: 23.3, cards: null, parts: 1 } }));
+  assert.strictEqual(code(ugh), 'S3E36'); assert.strictEqual(ugh.how, 'title'); assert.ok(ugh.sure);
+  // ...not a shorter title inside a longer one: "Ugh" isn't in season 4 or 5 at all, nor any title containing it.
+  assert.strictEqual(P.matchByTitle('Ugh', LIST, 0), null);
+  const snail = resolve('SpongeBob SquarePants (1999) - S00E06 - Have You Seen This Snail [WEBDL-1080p][AAC 2.0][x264]-AndreMor.mp4', 24.1, null, 1);
+  assert.strictEqual(code(snail), 'S4E13');
+});
+check('specials a release named season 0: the card and the title agreeing settle it, whenever the card comes', () => {
+  const sp = [[0, 1, 'Behind the Scenes', 5], [0, 2, 'Pilot', 11], [0, 7, 'You Wish', 2], [0, 8, 'Sea Stories', 5], [3, 19, 'Party Pooper Pants', 24],
+    [3, 20, 'Chocolate with Nuts', 11], [3, 30, 'The Sponge Who Could Fly', 24], [3, 36, 'Ugh', 24], [3, 37, 'Krabby Land', 11]]
+    .map(([season, number, name, runtime], k) => ({ season, number, name, runtime, aired: '2004-01-' + (10 + k) }))
+    .concat(LIST); // (the show's ordinary 11-minute cartoons, so these specials stand out as long)
+  const res = (file, secs, cs, parts) => {
+    const p = P.parseFilename(file);
+    return P.resolveEpisode(p, sp, Object.assign({}, P.detectNumbering([p], sp, p.season), { show: SHOW, file: { minutes: secs / 60, cards: cs, parts } }));
+  };
+  // The card after Patchy's long opening (2:56), found by a later look (part 2): the first cartoon's, listed once, not asked.
+  const pooper = res('SpongeBob SquarePants (1999) - S00E02 - Party Pooper Pants [WEBDL-1080p].mp4', 1421, cards([2, 176.3, ['PRRTY POCPER PANTS']]), 3);
+  assert.strictEqual(code(pooper), 'S3E19'); assert.ok(pooper.sure, pooper.note);
+  // ...or at 7:46: it's the special the title names.
+  const fly = res('SpongeBob SquarePants (1999) - S00E03 - The Sponge Who Could Fly [WEBDL-1080p].mp4', 1424, cards([2, 466, ['THE SPoNGE WHO CoULp FLY']]), 3);
+  assert.strictEqual(code(fly), 'S3E30'); assert.ok(fly.sure, fly.note);
+  // Ugh's card can't be read; jumbles that look a little like "You Wish" don't overrule the special its title names.
+  const ugh = res('SpongeBob SquarePants (1999) - S00E04 - Ugh [WEBDL-1080p].mkv', 1395, cards([1, 712.8, ['EY Z', '/ ye P A (pa ki HA I Y &', '1) yoy wi SW A - Tey + allie', 'iY Ny i -( Sik A )']]), 2);
+  assert.strictEqual(code(ugh), 'S3E36'); assert.ok(ugh.sure, ugh.note);
+});
+check('a one-word title one letter off, once, in a jumble is chance ("pater" isn\'t "The Paper")', () => {
+  const l = [{ season: 1, number: 33, name: 'The Paper', runtime: 11 }, { season: 1, number: 34, name: 'Arrgh!', runtime: 11 }];
+  const jumble = ['48s KX RE (5S Facer', '9% $e 2m PY LX SUA £1]', '(1) & faggot', '\\} 1) CET pater'];
+  assert.strictEqual(P.matchCardText(jumble, l), null);
+  assert.strictEqual((P.matchCardText(['THE PAPER'], l) || {}).entry, l[0], 'the card itself still names it');
+});
 check('the usual card moment is the commonest, not pulled off by specials', () => {
   // SpongeBob's first cards: mostly 45-46 s; Pest of the West's at 73 s, Atlantis SquarePantis' at 200 s.
   assert.strictEqual(scan.usualMoment([45.5, 55, 45.25, 45.25, 45.5, 55.75, 45.5, 56.2669, 45.5, 45.5, 73.2, 199.9], 2), 45.5);
