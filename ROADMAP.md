@@ -2,6 +2,42 @@
 
 Where things stand, and what's left to do. Newest first.
 
+## Next (not released yet)
+- **Check Video Quality…** (started, on the branch `quality-check`): heavy compression, square blocks, fizz around
+  outlines, a logo or watermark that never leaves the screen (boxed on a moment of the video), an upscaled picture.
+  Calibrated on real videos (finds a corner logo and a centred "SAMPLE", none on 8 clean episodes; upscaled 1080p
+  SpongeBob flagged), but made-up test pictures still fool it (big crisp cells read as blocks and overlays). To do:
+  make those checks hold up on any picture, then the window test.
+
+## Done (2.13.0)
+- **Fix Episodes Cut Too Early…** (⚙ menu): episodes Shelf split before this version could have the end of one playing
+  at the start of the next. It checks every episode Shelf split (from its history: where each later one's title card
+  really starts), lists the ones off and by how much, and puts them right: the seconds before the card go back to the
+  end of the episode before, losslessly (no re-encoding). The old files go to the Recycle Bin. On your Plex server both
+  new files are sent and checked first, then the old ones are set aside ("….shelf-original": Plex ignores them, Free
+  Up Space deletes them) and the new ones put in their place; a failed send changes nothing there. Plex rescans.
+  Of the 65 SpongeBob episodes split here, 7 were off (5 to 43 s).
+- **Exact cuts.** Cuts now go where they're asked even when a video's timestamps don't start at zero (a cut 0.02 s
+  before a keyframe went to the next one, 2.5 s on), using the keyframes the file itself marks; every piece's picture
+  is checked for length, and made again exactly if a copy came out off.
+- **Splitting cuts at the title card, never seconds off.** Shelf cut at the black or silent moment nearest before the
+  second cartoon's card, however far back: where a show cuts straight to the card, that was a pause in the dialogue
+  (To Love a Patty lost its last 27 s to Breath of Fresh Squidward). Of 37 cuts in SpongeBob seasons 5 and 6, 18 were
+  18-49 s early. Now the cut is the card's first frame (the last new picture, black or fade before it), and every one of
+  the 37 lands there. Where the video has no keyframe at that frame, the two pieces are made again from exactly there
+  (the graphics card, high quality; sound and subtitles copied); otherwise it's lossless as before.
+- **Convert Videos: .mp4 into .mkv works.** An .mp4's own text subtitles (mov_text) can't be copied into .mkv, and
+  ffmpeg stopped with "Error while filtering: Function not implemented" on every .mp4 with subtitles. They become SRT.
+- **Specials a release names as season 0** (SpongeBob's "S00E01 - Christmas Who", which TMDB lists as S02E09), checked
+  on 8 real specials: 8 of 8 right (was 1), none asked.
+  - Their cards are judged with the season their title is in, not season 0's (a good reading of a season 2 card was
+    held to the near-perfect bar for other seasons).
+  - A card after a long opening (Party Pooper Pants at 2:56, The Sponge Who Could Fly at 7:46) is the first cartoon's.
+  - The card and the title naming the same episode: listed once, and not asked about.
+  - A short title read exactly ("Ugh") is enough to find an episode in another season.
+  - A special whose card can't be read keeps its title against rough readings of other episodes.
+  - A one-word title one letter off, once, in a jumble ("pater") is no longer that title ("The Paper").
+
 ## Done (2.12.0)
 - **Convert Videos…** (⚙ menu): smaller, or into H.264 / HEVC / AV1, .mkv / .mp4, or a smaller picture, made on the
   graphics card (NVIDIA NVENC: the card reads, resizes and makes the video; the processor stays free). Shelf tries

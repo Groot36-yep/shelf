@@ -43,35 +43,94 @@ async function quietAndKeys(file, from, to) {
     let m = line.match(/silence_start:\s*([\d.]+)/); if (m) sStart = +m[1];
     m = line.match(/silence_end:\s*([\d.]+)/); if (m && sStart != null) { silence.push({ a: sStart, b: +m[1] }); sStart = null; }
   }
-  const keyOut = await ffmpeg(['-loglevel', 'info', '-copyts', '-skip_frame', 'nokey', '-ss', String(Math.max(0, from)), '-t', String(len), '-i', file,
-    '-an', '-sn', '-dn', '-vf', 'showinfo', '-f', 'null', '-'], 300000);
+  return { black, silence, keys: await containerKeys(file, from, len) };
+}
+
+/**
+ * The keyframes a copied piece can start at, between from and from + len: the frames the file itself marks as keyframes
+ * (not every frame the decoder treats as one: an I-frame a file doesn't mark, like the one on "Breath of Fresh
+ * Squidward"'s card at 28.128, makes a copy start 2.5 s later, at the next marked one).
+ */
+async function containerKeys(input, from, len) {
+  const out = await ffmpeg(['-loglevel', 'debug', '-copyts', '-ss', String(Math.max(0, from)), '-t', String(len), '-i', input,
+    '-map', '0:v:0', '-c', 'copy', '-bsf:v', 'trace_headers', '-f', 'null', '-'], 300000);
+  // The stream's time base ("1k tbn": milliseconds), for the packets' times.
+  const tb = /Video:[^\n]*?([\d.]+)(k?) tbn/.exec(out);
+  const per = tb ? Number(tb[1]) * (tb[2] ? 1000 : 1) : 1000;
   const keys = [];
-  for (const m of keyOut.matchAll(/pts_time:([\d.]+)/g)) keys.push(+m[1]);
-  return { black, silence, keys: keys.sort((x, y) => x - y) };
+  for (const m of out.matchAll(/Packet: \d+ bytes, key frame, pts (-?\d+)/g)) keys.push(+m[1] / per);
+  return keys.filter((k) => k >= from - 5 && k <= from + len + 0.05).sort((x, y) => x - y);
+}
+
+/** The moments the picture changes completely (a cut to a new shot) between from and from + len. */
+async function sceneCuts(file, from, len) {
+  const out = await ffmpeg(['-loglevel', 'info', '-copyts', '-ss', String(Math.max(0, from)), '-t', String(len), '-i', file,
+    '-an', '-sn', '-dn', '-vf', "select='gt(scene,0.15)',showinfo", '-f', 'null', '-'], 120000);
+  return [...out.matchAll(/pts_time:([\d.]+)/g)].map((m) => +m[1]).sort((x, y) => x - y);
 }
 
 /**
  * Where to cut before a cartoon whose title card shows at `cardT`.
  * Returns { at (seconds, on a keyframe), gapAt, why, off (seconds between keyframe and gap) }.
  */
+// How far before a title card the gap between two cartoons can be. Further back is a pause inside the cartoon before
+// it: "To Love a Patty" cuts straight to the "Breath of Fresh Squidward" card with no black or silence, and the closest
+// pause before that card was 27.5 seconds earlier in the dialogue; the split put those 27.5 seconds in the wrong episode.
+const GAP_WITHIN = 8;
 async function cutBefore(file, cardT) {
   const from = Math.max(0, cardT - 50), to = cardT + 2;
   const q = await quietAndKeys(file, from, to);
-  // The gap: black (best), else silence, closest before the card.
-  const before = (list) => list.filter((g) => g.a <= cardT + 0.5).sort((x, y) => (cardT - x.b) - (cardT - y.b))[0];
+  // The gap: black (best), else silence, closest before the card, and only one right before it.
+  const before = (list) => list.filter((g) => g.a <= cardT + 0.5 && g.b >= cardT - GAP_WITHIN).sort((x, y) => (cardT - x.b) - (cardT - y.b))[0];
   const blk = before(q.black), sil = before(q.silence);
   let gap = null, why = 'title card';
   if (blk && sil && Math.abs(blk.a - sil.a) < 3) { gap = { a: Math.min(blk.a, sil.a), b: Math.max(blk.b, sil.b) }; why = 'black + silence'; }
   else if (blk) { gap = blk; why = 'black'; }
   else if (sil) { gap = sil; why = 'silence'; }
-  const target = gap ? gap.b : cardT - 0.5;
-  // A keyframe inside the gap (or right at its end) is perfect; otherwise the nearest one before.
-  const inGap = gap && q.keys.filter((k) => k >= gap.a - 0.05 && k <= gap.b + 0.7);
-  let at = inGap && inGap.length ? inGap[inGap.length - 1] : null;
-  if (at == null) {
-    const prior = q.keys.filter((k) => k <= target + 0.05);
-    at = prior.length ? prior[prior.length - 1] : (q.keys[0] != null ? q.keys[0] : target);
+  const upTo = (t) => q.keys.filter((k) => k <= t + 0.05);
+  // The title card's first frame is where the next cartoon starts: the last cut to a new picture before the card was
+  // read (a card holds still for a few seconds). A black or silent moment a few seconds earlier is often still the last
+  // cartoon: its last line ("A Flea in Her Dome", 2.6 s), its "THE END" card ("Banned in Bikini Bottom", 4.7 s). The
+  // video has a keyframe there almost always (a new picture), so the cut is exact.
+  // (A card that fades in, from black or through a dark frame (Night Light's), is no sharp change: the black moments
+  // count too, and the latest of all of them before the card is where it starts.)
+  const cuts = (await sceneCuts(file, Math.max(0, cardT - 8), 8.4).catch(() => []))
+    .concat(...q.black.filter((b) => b.b >= cardT - 8).map((b) => [b.a, b.b]))
+    // ...and the video's own keyframes: an encoder starts one where the picture changes, a gradual fade included.
+    .concat(q.keys.filter((k) => k >= cardT - 8));
+  const cardStart = cuts.filter((t) => t <= cardT + 0.2).sort((x, y) => x - y).pop();
+  // A moment both black and silent just before the card (within 3 s) is the gap between the cartoons itself: the cut goes
+  // there (anything between it and the card is the next cartoon's). Black alone or silence alone isn't enough (a "THE
+  // END" card can read as black, a line's pause as silence).
+  const bothGap = why === 'black + silence' && cardStart != null && gap.b >= cardStart - 3 && gap.a <= cardStart + 0.2;
+  if (cardStart != null && cardT - cardStart <= 6 && !bothGap) {
+    const onIt = q.keys.filter((k) => Math.abs(k - cardStart) <= 0.15)[0];
+    // No keyframe there (rare: an encoder that doesn't start one at each new picture): the cut is still made at the card's
+    // first frame, and the two pieces next to it are made again from that frame (see writePiece), never seconds off.
+    const at = onIt != null ? onIt : cardStart;
+    return { at: Math.round(at * 1000) / 1000, gapAt: Math.round(cardStart * 100) / 100, why: 'title card', off: 0, exact: onIt == null };
   }
+  let at = null, target;
+  if (gap) {
+    target = gap.b;
+    // A keyframe inside the gap (or right at its end) is perfect; else the nearest one before it, if it's close; else the
+    // first one after the gap, up to the card (a moment of the gap in the next episode, never the last cartoon's end).
+    const inGap = q.keys.filter((k) => k >= gap.a - 0.05 && k <= gap.b + 0.7);
+    if (inGap.length) at = inGap[inGap.length - 1];
+    else {
+      const prior = upTo(target);
+      if (prior.length && target - prior[prior.length - 1] <= 1.5) at = prior[prior.length - 1];
+      else { const after = q.keys.filter((k) => k > target && k <= cardT + 0.05); if (after.length) at = after[0]; else if (prior.length) at = prior[prior.length - 1]; }
+    }
+  } else {
+    // No gap: the show cuts straight to the card. The card's own first frame is a new picture, where the video almost
+    // always has a keyframe: the last one at or before the card (11:35.90, the first frame of "Breath of Fresh
+    // Squidward"'s card).
+    const prior = upTo(cardT);
+    target = prior.length ? prior[prior.length - 1] : cardT - 0.5;
+    at = prior.length ? target : null;
+  }
+  if (at == null) at = q.keys[0] != null ? q.keys[0] : target;
   return { at: Math.round(at * 1000) / 1000, gapAt: Math.round(target * 100) / 100, why, off: Math.round(Math.abs(at - target) * 10) / 10 };
 }
 
@@ -111,6 +170,32 @@ async function planCuts(file, cardTimes) {
 // ffmpeg's name for each container (the piece keeps the original's).
 const FORMAT = { mkv: 'matroska', mp4: 'mp4', m4v: 'mp4', mov: 'mov', avi: 'avi', ts: 'mpegts', m2ts: 'mpegts', webm: 'webm', mpg: 'mpeg', mpeg: 'mpeg', wmv: 'asf' };
 
+// Is there a keyframe at t (a copied piece can only start or end there)? → boolean
+async function keyAt(input, t) {
+  return (await containerKeys(input, Math.max(0, t - 3), 4)).some((k) => Math.abs(k - t) <= 0.05);
+}
+// The picture made again, from exactly start to exactly end (sound, subtitles and the rest copied as they are): for a cut
+// where the video has no keyframe. As close to the original as can be: the graphics card's encoder at a high quality
+// when there is one (H.264 stays H.264, HEVC stays HEVC), else the processor's.
+async function encodePiece(input, start, end, dest, fmt) {
+  const probeOut = await ffmpeg(['-loglevel', 'info', '-i', input, '-f', 'null', '-t', '0', '-'], 60000).catch((e) => String(e.message || ''));
+  const codec = (/Video: (\w+)/.exec(probeOut) || [])[1] || 'h264';
+  const tenBit = /Video: [^\n]*(p10|10le)/.test(probeOut);
+  const hevc = codec === 'hevc';
+  let card = { h264: false, hevc: false };
+  try { card = await require('./videoconvert').encoders(); } catch (e) { /* the processor, then */ }
+  const v = hevc
+    ? (card.hevc ? ['-c:v:0', 'hevc_nvenc', '-preset', 'p7', '-tune', 'hq', '-rc', 'vbr', '-cq', '19', '-b:v', '0'].concat(tenBit ? ['-profile:v', 'main10'] : []) : ['-c:v:0', 'libx265', '-preset', 'medium', '-crf', '17', '-x265-params', 'log-level=error'])
+    : (card.h264 ? ['-c:v:0', 'h264_nvenc', '-preset', 'p7', '-tune', 'hq', '-rc', 'vbr', '-cq', '18', '-b:v', '0'] : ['-c:v:0', 'libx264', '-preset', 'medium', '-crf', '16']);
+  // (Read from a little before, then from exactly start: seeking the input straight to start while the sound is copied
+  // made ffmpeg ignore the length, and the piece ran to the end of the video.)
+  const pre = Math.max(0, start - 10);
+  const args = ['-loglevel', 'error', '-y', '-ss', String(pre), '-i', input, '-ss', String(start - pre), '-t', String(end - start),
+    '-map', '0:v?', '-map', '0:a?', '-map', '0:s?'].concat(fmt === 'matroska' ? ['-map', '0:t?'] : [], ['-c', 'copy'], v,
+    ['-map_metadata', '0', '-map_chapters', '-1', '-f', fmt, dest]);
+  await ffmpeg(args, 3600000);
+}
+
 async function writePiece(file, start, end, dest) {
   // ffmpeg's segment mode cuts a copied stream exactly at keyframes. (Simply trimming with -ss/-t
   // can drop the keyframe at the cut, because frames are stored in a slightly different order
@@ -121,16 +206,31 @@ async function writePiece(file, start, end, dest) {
   const times = [];
   if (start > 0.05) times.push(start);
   if (!secs || end < secs - 0.05) times.push(end);
+  // A cut where the video has no keyframe (see cutBefore): this piece is made again from exactly there.
+  const exactAt = async (t) => !(await keyAt(file, t).catch(() => true));
+  if ((start > 0.05 && await exactAt(start)) || (secs && end < secs - 0.05 && await exactAt(end))) {
+    await encodePiece(file, start, end, dest, fmt);
+    return checkLength(dest, end - start);
+  }
   const want = start > 0.05 ? 1 : 0; // which segment is this piece
   const pattern = dest + '.part%d.' + ext;
   const made = (k) => dest + '.part' + k + '.' + ext;
-  const args = ['-loglevel', 'error', '-y', '-i', file,
+  // (-copyts: the cut times are the video's own. Without it ffmpeg first shifts a video that starts at 0.058 s to 0, a
+  // keyframe at 28.128 comes before the cut asked for at 28.108, and the cut slips to the next keyframe, 2.5 s on.)
+  const args = ['-loglevel', 'error', '-y', '-copyts', '-i', file,
     '-map', '0:v?', '-map', '0:a?', '-map', '0:s?'].concat(fmt === 'matroska' ? ['-map', '0:t?'] : [], [
     '-c', 'copy', '-map_metadata', '0', '-map_chapters', '-1',
     '-f', 'segment', '-segment_format', fmt, '-reset_timestamps', '1']);
-  // A hair early (less than a frame): a keyframe at 660.667 may be stored as 660.6669, and the
-  // segment mode would then skip to the next keyframe.
-  if (times.length) args.push('-segment_times', times.map((t) => Math.max(0, t - 0.02).toFixed(3)).join(','));
+  // Asked for a little before each keyframe (halfway back to the one before it, at most 0.4 s): the segment mode starts a
+  // piece at the first keyframe at or after the time asked, and measures time a hair differently from the file (a cut
+  // asked for 0.02 s before the keyframe at 28.128 of a piece starting at -0.021 s went to the next one, 2.5 s on).
+  const ask = [];
+  for (const t of times) {
+    const near = await containerKeys(file, Math.max(0, t - 4), 4.1).catch(() => []);
+    const prev = near.filter((k) => k < t - 0.05).pop();
+    ask.push(Math.max(0, t - Math.min(0.4, prev != null ? (t - prev) / 2 : 0.4)));
+  }
+  if (ask.length) args.push('-segment_times', ask.map((t) => t.toFixed(3)).join(','));
   args.push(pattern);
   try {
     await ffmpeg(args, 900000);
@@ -138,8 +238,24 @@ async function writePiece(file, start, end, dest) {
   } finally {
     for (let k = 0; k < 4; k++) if (k !== want || !(await fsp.stat(dest).catch(() => null))) await fsp.unlink(made(k)).catch(() => {});
   }
+  // The picture as long as asked (within 0.3 s): else this piece is made again from exactly start to end. A cut a keyframe
+  // off would put seconds of one episode in the next.
+  const got = await videoLen(dest).catch(() => 0);
+  if (Math.abs(got - (end - start)) > 0.3) {
+    await fsp.unlink(dest).catch(() => {});
+    await encodePiece(file, start, end, dest, fmt);
+  }
+  return checkLength(dest, end - start);
+}
+/** How long a file's picture is (copied through, not decoded; a subtitle track can run on past it). */
+async function videoLen(file) {
+  const log = await ffmpeg(['-loglevel', 'info', '-i', file, '-map', '0:v:0', '-c', 'copy', '-f', 'null', '-'], 300000);
+  const all = [...log.matchAll(/time=(\d+):(\d+):([\d.]+)/g)];
+  const m = all[all.length - 1];
+  return m ? +m[1] * 3600 + +m[2] * 60 + +m[3] : probe.duration(file);
+}
+async function checkLength(dest, len) {
   const got = await probe.duration(dest);
-  const len = end - start;
   if (!got || Math.abs(got - len) > Math.max(3, len * 0.02)) {
     await fsp.unlink(dest).catch(() => {});
     throw new Error('A piece came out the wrong length (' + Math.round(got || 0) + ' s instead of ' + Math.round(len) + ' s), so it was removed');
@@ -157,7 +273,7 @@ async function writePieces(input, secs, pieces, dir, ext) {
   const bounds = [];
   pieces.forEach((p) => { if (p.start > 0.05) bounds.push(p.start); if (!secs || p.end < secs - 0.05) bounds.push(p.end); });
   const times = [...new Set(bounds.map((t) => +t.toFixed(3)))].sort((a, b) => a - b);
-  const args = ['-loglevel', 'error', '-y', '-i', input,
+  const args = ['-loglevel', 'error', '-y', '-copyts', '-i', input, // (-copyts: see writePiece)
     '-map', '0:v?', '-map', '0:a?', '-map', '0:s?'].concat(fmt === 'matroska' ? ['-map', '0:t?'] : [], [
     '-c', 'copy', '-map_metadata', '0', '-map_chapters', '-1',
     '-f', 'segment', '-segment_format', fmt, '-reset_timestamps', '1']);
@@ -175,4 +291,4 @@ async function writePieces(input, secs, pieces, dir, ext) {
   return out;
 }
 
-module.exports = { planCuts, writePiece, writePieces, cutBefore, cutNear, quietAndKeys };
+module.exports = { planCuts, writePiece, writePieces, cutBefore, cutNear, quietAndKeys, sceneCuts, containerKeys, videoLen };

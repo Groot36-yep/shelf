@@ -737,8 +737,11 @@
     var inSeason = hits.filter(function (h) { return h.e.season === season; }).sort(function (a, b) { return a.e.number - b.e.number; });
     var covered = inSeason.reduce(function (t, h) { return t + h.len; }, 0);
     var coverage = Math.min(1, covered / ftLen);
-    // A jump to another season needs a strong, specific match.
-    if (season !== preferSeason && preferSeason != null && !(coverage >= 0.85 && covered >= 8)) return null;
+    // A jump to another season needs a strong, specific match: a long one, or the whole title exactly, and no other episode
+    // of the show with that title ("Ugh", S03E36 on TMDB, in a file a release named "S00E04 - Ugh").
+    var whole = ft.trim(), exactOnly = inSeason.length === 1 && normEp(inSeason[0].e.name).trim() === whole &&
+      (list || []).filter(function (e) { return e.number != null && normEp(e.name).trim() === whole; }).length === 1;
+    if (season !== preferSeason && preferSeason != null && !(coverage >= 0.85 && covered >= 8) && !exactOnly) return null;
     if (coverage < 0.5) return null;
     var nums = inSeason.map(function (h) { return h.e.number; });
     var contiguous = nums.every(function (n, i) { return i === 0 || n === nums[i - 1] + 1; });
@@ -860,7 +863,9 @@
     if (real.length === 1) {
       var w1 = real[0], j1 = ws.indexOf(w1);
       var homes = perReading.filter(function (rt) { var h = wordHit(w1, rt); return h === 1 || h === 'weak' || h >= 0.5; });
-      var alone = homes.some(function (rt) { return rt.length <= 3; });
+      // (On its own means read exactly there: one letter off, once, among a frame's many readings is chance — "pater" in
+      // "} 1) CET pater" was "The Paper" in a Patchy the Pirate scene. One letter off counts when two readings have it.)
+      var alone = homes.some(function (rt) { return rt.length <= 3 && rt.indexOf(w1) >= 0; });
       if (!alone && homes.length < 2) hit[j1] = 0;
       // ...and even a long one-word title allows only about one slip per four letters.
       else if (w1.length >= 9 && !tokens.some(function (t) { var cap1 = Math.floor(w1.length / 4); return Math.abs(t.length - w1.length) <= cap1 && editDist(w1, t, cap1) <= cap1; })) hit[j1] = 0;
@@ -1415,6 +1420,7 @@
     ctx = Object.assign({}, ctx || {});
     var cardAt = {}; // "1x6" → seconds into the video where that cartoon's title card shows
     var cardOff = false; // the title cards read name none of the episodes the file's name points to
+    var titled = null; // the episode(s) the name's title is (set when title cards are judged)
     var season = parsed.season != null ? parsed.season : 1;
     var file = ctx.file || {};
     // The video's own length settles "one cartoon or a half-hour" for this file.
@@ -1451,6 +1457,8 @@
       // it: "Pest of the West" (24 minutes, S06E08 on TMDB) in a file named "S05E31E32". Release groups number specials
       // their own way, and a misread card is very unlikely to also be the one episode that fits the video's length.
       var fillsIt = how === 'card' && entries.length === 1 && Math.abs(r.season - season) <= 1 && isSpecialFitting(first, file.minutes, list);
+      // ...nor when the name's title says the same episode as the card ("S00E06 - Have You Seen This Snail", S04E13).
+      if (titled && titled.entries && entries.every(function (e) { return titled.entries.indexOf(e) >= 0; })) fillsIt = true;
       if ((how === 'card' || how === 'heard') && r.sure && !noNumber && !parsed.airdate && r.season !== season && !fillsIt &&
         (list || []).some(function (e) { return e.season === season && e.number != null; })) {
         r.sure = false;
@@ -1493,7 +1501,11 @@
       var pool = (list || []).filter(function (e) { return e.number != null; });
       // An episode recognised by listening (desktop/listen.js): its place in the list, "season x number".
       // The name's season, when it gives one (see matchCardText).
-      var inSeason = parsed.season != null ? pool.filter(function (e) { return Math.abs(e.season - parsed.season) <= 1; }) : null;
+      // (...and the season of the episode the name's title is, when it gives one that's listed: "S00E01 - Christmas Who" is
+      // S02E09.)
+      titled = parsed.episodeTitle ? matchByTitle(parsed.episodeTitle, list, season) : null;
+      var titledSeasons = titled && titled.entries ? titled.entries.map(function (e) { return e.season; }) : [];
+      var inSeason = parsed.season != null ? pool.filter(function (e) { return Math.abs(e.season - parsed.season) <= 1 || titledSeasons.indexOf(e.season) >= 0; }) : null;
       // (Only from the name's season or the ones either side, as for title cards: what the theme song "sounds like"
       // in season 5 is never this file.)
       var heardEntry = function (c) { var k = String(c.heard.key || '').split('x'); return (inSeason || pool).filter(function (e) { return e.season === +k[0] && e.number === +k[1]; })[0] || null; };
@@ -1511,6 +1523,8 @@
         if (a0) anchors.push(a0);
       });
       var near = seasonList.filter(function (e) { return anchors.some(function (x) { return x.season === e.season && Math.abs(x.number - e.number) <= 6; }); });
+      // ...and those around the episode the name's title is, in its own season ("S00E01 - Christmas Who": S02E09's).
+      if (titled && titled.entries) near = near.concat(pool.filter(function (e) { return near.indexOf(e) < 0 && titled.entries.some(function (x) { return x.season === e.season && Math.abs(x.number - e.number) <= 6; }); }));
       cardsIn.forEach(function (c, ci) {
         // A title card you marked yourself: no reading needed, and it beats anything Shelf read.
         var mm = c.mark ? pool.filter(function (e) { return e.season === c.mark.season && e.number === c.mark.number; }).map(function (e) { return { entry: e, score: 2 }; })[0] || null
@@ -1538,6 +1552,18 @@
         // (Nor does one from another season: a garbled credits frame "read" as season 11's "The String".)
         if (nameFits) Object.keys(best).forEach(function (k) { var b = best[k]; if (!b.heard && (b.score < CLEAR_READ || b.entry.season !== season) && !says(b.entry)) delete best[k]; });
       }
+      // The name's title is a special as long as the video ("S00E04 - Ugh", 24 minutes): it has one title card, so only a
+      // clear reading of another episode overrules the name (Ugh's stone lettering can't be read; two jumbles were 0.79
+      // like "You Wish" and 0.6 like "Krabby Land").
+      var namedSpecial = namedAll && namedAll.entries && namedAll.entries.length === 1 && isSpecialFitting(namedAll.entries[0], file.minutes, list) ? namedAll.entries[0] : null;
+      if (namedSpecial) Object.keys(best).forEach(function (k) { var b = best[k]; if (!b.heard && b.score < CLEAR_READ && b.entry !== namedSpecial) delete best[k]; });
+      // A card in the first few minutes is the first cartoon's, whichever part of the search found it: a special's comes
+      // after a long opening (Party Pooper Pants' at 2:56, after Patchy the Pirate), found by a later look.
+      if (best[0] == null) {
+        var early = Object.keys(best).filter(function (k) { return !/^m/.test(k) && best[k].t != null && (best[k].t < Math.min(300, (file.minutes || 22) * 60 * 0.25) || best[k].entry === namedSpecial); })
+          .sort(function (a, b) { return best[a].t - best[b].t; })[0];
+        if (early != null) { best[0] = best[early]; delete best[early]; }
+      }
       // Known only by listening, in a later cartoon: its title card is where Shelf looked for it (the lettering
       // couldn't be read), not where the words were heard ("suds" said two minutes in).
       Object.keys(best).forEach(function (k) {
@@ -1558,6 +1584,8 @@
       var namedE = namedM && namedM.entries && namedM.entries.length === 1 ? namedM.entries[0] : null;
       // The name gives one cartoon and the card the other one it aired with, in a video long enough for both
       // ("S01E04 Bubblestand", card "Ripped Pants"): the half-hour, not a disagreement.
+      // (The card and the name agreeing on the same episode is no second one: "Party Pooper Pants" was listed twice.)
+      if (namedE && namedE === found[0]) namedE = null;
       if (namedE && (file.parts || 1) > 1 && halfHourGroups(seasonEntries(list, found[0].season)).some(function (gg) { return gg.indexOf(namedE) >= 0 && gg.indexOf(found[0]) >= 0; })) {
         found = found.concat([namedE]).sort(function (x, y) { return x.number - y.number; });
         namedE = null;

@@ -107,6 +107,11 @@ const LOG_HDR = [
     assert.deepStrictEqual(mp4.dropped, ['1 picture subtitle track (MP4 can’t hold them; .mkv can)', 'fonts for styled subtitles']);
     const h = V.streamArgs(V.parseInfo(LOG_HDR), 'mp4');
     assert.ok(h.audioRemade, 'TrueHD can’t go in .mp4: made into AAC');
+    // An .mp4's own text subtitles can't be copied into .mkv (ffmpeg stopped: "Error while filtering: Function not
+    // implemented"): they become SRT.
+    const fromMp4 = { video: { stream: 0 }, audio: [{ stream: 1, codec: 'aac' }], subs: [{ stream: 2, codec: 'mov_text', text: true }], pics: [3], attachments: 0 };
+    assert.match(V.streamArgs(fromMp4, 'mkv', []).args.join(' '), /-map 0:2 -c:s:0 srt/);
+    assert.match(V.streamArgs(fromMp4, 'mp4').args.join(' '), /-map 0:2 -c:s:0 mov_text/);
   });
 
   await check('names: tagged next to the original, or the same name in another folder', () => {
