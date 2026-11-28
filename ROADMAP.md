@@ -2,7 +2,7 @@
 
 Where things stand, and what's left to do. Newest first.
 
-## Next (not released yet)
+## Done (2.12.0)
 - **Convert Videos…** (⚙ menu): smaller, or into H.264 / HEVC / AV1, .mkv / .mp4, or a smaller picture, made on the
   graphics card (NVIDIA NVENC: the card reads, resizes and makes the video; the processor stays free). Shelf tries
   five short moments first and shows three choices (Looks the same / Very close / Smallest), each with its size, how
