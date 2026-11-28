@@ -175,6 +175,15 @@ contextBridge.exposeInMainWorld('shelfNative', {
     codec: String((o && o.codec) || ''), height: Number(o && o.height) || 0, q: Number(o && o.q) || 0, container: o && o.container === 'mp4' ? 'mp4' : 'mkv',
     where: String((o && o.where) || ''), mustShrink: !(o && o.mustShrink === false)
   }),
+  // How good videos look (desktop/quality.js): ones in the list, or picked here.
+  qcPick: () => ipcRenderer.invoke('shelf:qcPick'),
+  qcCheck: (paths) => ipcRenderer.invoke('shelf:qcCheck', (Array.isArray(paths) ? paths : []).map(String).slice(0, 500)),
+  qcStop: () => ipcRenderer.invoke('shelf:qcStop'),
+  onQc: (fn) => {
+    const listener = (e, m) => fn({ kind: String((m && m.kind) || ''), index: Number(m && m.index) || 0, of: Number(m && m.of) || 0, file: String((m && m.file) || ''), frac: Number(m && m.frac) || 0 });
+    ipcRenderer.on('shelf:qcProgress', listener);
+    return () => ipcRenderer.removeListener('shelf:qcProgress', listener);
+  },
   // Episodes Shelf split too early, put right (desktop/recut.js). The window picks by number from the last scan.
   recutScan: () => ipcRenderer.invoke('shelf:recutScan'),
   recutFix: (picks) => ipcRenderer.invoke('shelf:recutFix', (Array.isArray(picks) ? picks : []).filter((n) => Number.isInteger(n) && n >= 0).slice(0, 2000)),

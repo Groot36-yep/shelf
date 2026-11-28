@@ -61,6 +61,7 @@
     <button type="button" role="menuitem" id="missingBtn" title="See which episodes of a show you don’t have yet, in this list and on your Plex server"><span>Missing Episodes…</span></button>
     <button type="button" role="menuitem" id="convertBtn" hidden title="Make videos smaller, or into another format or size, on your graphics card. See how much smaller and how they’ll look first."><span>Convert Videos…</span></button>
     <button type="button" role="menuitem" id="recutBtn" hidden title="Find episodes Shelf split where the end of one played at the start of the next, and put them right, here and on your Plex server"><span>Fix Episodes Cut Too Early…</span></button>
+    <button type="button" role="menuitem" id="qcBtn" hidden title="See how good your videos look: heavy compression, blockiness, fizzy outlines, logos and watermarks, upscaled pictures"><span>Check Video Quality…</span></button>
     <button type="button" role="menuitem" id="updatesNav" title="Check for a newer version of Shelf (only when you click)"><span>Check for Updates</span><span class="update-dot" id="updateDot" hidden></span></button>
     <span class="menu-sep" role="separator"></span>
     <button type="button" role="menuitem" data-open="privacy"><span>Privacy</span></button>
@@ -1068,6 +1069,27 @@
   </form>
 </dialog>
 
+<!-- Check Video Quality: how good each video looks (compression, blocks, fizz, overlays and watermarks, upscaling). -->
+<dialog class="sheet dupes qc-sheet" id="qcSheet" aria-labelledby="qcTitle">
+  <form method="dialog">
+    <div class="sheet-head">
+      <span class="sv-art" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="12" rx="2"/><path d="M8 21h8M12 17v4"/><path d="M7 9l3 3 7-6"/></svg></span>
+      <div>
+        <h2 id="qcTitle">Check video quality</h2>
+        <p id="qcLead">Shelf looks at moments from the whole of each video: how hard it was compressed, square blocks, fizz around outlines, a logo or watermark that never leaves the screen, and a picture blown up from a smaller one. A minute or less per video, all on this PC.</p>
+      </div>
+    </div>
+    <div class="qc-start" id="qcStart">
+      <button class="pill pill-primary" type="button" id="qcList">Check the Videos in the List</button>
+      <button class="pill" type="button" id="qcPickBtn">Pick Videos…</button>
+    </div>
+    <div class="dp-list" id="qcResults"></div>
+    <div class="sheet-actions">
+      <button class="pill" type="submit" value="cancel">Close</button>
+    </div>
+  </form>
+</dialog>
+
 <!-- Episodes Shelf split too early (before 2.12.1): the end of one played at the start of the next. Put right here and on the server. -->
 <dialog class="sheet dupes" id="recutSheet" aria-labelledby="rcTitle">
   <form method="dialog">
@@ -1352,6 +1374,7 @@
 <script src="js/missingui.js"></script>
 <script src="js/convertui.js"></script>
 <script src="js/recutui.js"></script>
+<script src="js/qualityui.js"></script>
 <script src="js/transfer.js"></script>
 </body>
 </html>

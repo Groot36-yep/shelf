@@ -1996,3 +1996,17 @@ html.os-win32 .sheet:not(.editor-sheet) { max-height: calc(100vh - 76px); }
   .vc-levels { grid-template-columns: 1fr; }
 }
 @media (prefers-reduced-motion: reduce) { .vc-stage, .vc-bar i { transition: none; } }
+
+/* ---------- Check Video Quality (qualityui.js) ---------- */
+.qc-sheet { width: min(760px, calc(100vw - 32px)); }
+.qc-start { display: flex; gap: 10px; flex-wrap: wrap; margin: 4px 0 12px; }
+.qc-row { display: block; padding: 12px 14px; }
+.qc-text { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.qc-top { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.qc-top .dp-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qc-grade { flex: none; font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 999px; }
+.qc-good { background: var(--green-bg); color: var(--green-text); }
+.qc-fair { background: var(--select); color: var(--accent-text); }
+.qc-poor, .qc-error { background: var(--orange-bg); color: var(--orange-text); }
+.qc-notes { margin: 4px 0 0; padding-left: 18px; color: var(--text-2); font-size: 13px; line-height: 1.45; }
+.qc-pic { display: block; margin-top: 8px; width: min(100%, 420px); border-radius: 8px; box-shadow: var(--shadow-pill); }

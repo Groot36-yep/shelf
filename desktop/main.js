@@ -1370,6 +1370,34 @@ if (gotLock) app.whenReady().then(() => {
   });
   // ---- Fix My Plex Library (the files already on your server, over the same SSH connection) ----
   const plexFix = require('./plexfix').setup({ app, log, send: (msg) => { if (win && !win.isDestroyed()) win.webContents.send('shelf:fixProgress', msg); } }, plexSend);
+  // ---- Check Video Quality: compression, blockiness, fizz, overlays and watermarks, upscaling (see quality.js) ----
+  // Only videos in your list, or ones you picked here, are read.
+  const qcSources = new Set();
+  let qcStop = false;
+  const qcOk = (p) => typeof p === 'string' && (allowedSources.has(path.resolve(p)) || qcSources.has(path.resolve(p))) && P.VIDEO_EXT.includes(path.extname(p).slice(1).toLowerCase());
+  const qcSend = (m) => { if (win && !win.isDestroyed()) win.webContents.send('shelf:qcProgress', m); };
+  handle('shelf:qcPick', async () => {
+    const r = await dialog.showOpenDialog(win, { title: 'Pick the videos to check', properties: ['openFile', 'multiSelections'], filters: [{ name: 'Videos', extensions: P.VIDEO_EXT }] });
+    if (r.canceled) return [];
+    return r.filePaths.map((f) => path.resolve(f)).filter((f) => P.VIDEO_EXT.includes(path.extname(f).slice(1).toLowerCase())).map((f) => { qcSources.add(f); return f; });
+  });
+  handle('shelf:qcCheck', async (paths) => {
+    qcStop = false;
+    const files = (Array.isArray(paths) ? paths : []).filter(qcOk).slice(0, 500);
+    const Q = require('./quality'), out = [];
+    for (let i = 0; i < files.length && !qcStop; i++) {
+      const f = files[i];
+      qcSend({ kind: 'check', index: i, of: files.length, file: path.basename(f), frac: 0 });
+      try {
+        const r = await Q.check(f, (frac) => qcSend({ kind: 'check', index: i, of: files.length, file: path.basename(f), frac }));
+        out.push({ file: f, name: path.basename(f), grade: r.grade, notes: r.notes.map((n) => n.text), codec: r.codec, width: r.width, height: r.height, kbps: r.kbps,
+          picture: r.picture ? r.picture.toString('base64') : null });
+      } catch (e) { out.push({ file: f, name: path.basename(f), error: String(e.message || e).slice(0, 200) }); }
+    }
+    return { results: out, stopped: qcStop };
+  });
+  handle('shelf:qcStop', () => { qcStop = true; return true; });
+
   // ---- Episodes cut too early: the splits Shelf made before 2.12.1, put right here and on your server (see recut.js) ----
   // Which videos Shelf split, and into which pieces (in the order they play), from its rename history. Only files Shelf
   // made itself are ever looked at or changed; the window gets numbers to pick from, never paths to act on.
