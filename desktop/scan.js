@@ -494,6 +494,21 @@ async function cleanStale() {
 // has every 11-minute Phineas and Ferb cartoon at 15 minutes, and half-hour shows at 30. A whole quarter-hour is taken
 // as about three quarters of it (11 of 15, 22 of 30, 44 of 60); other lengths as they are.
 function runSecs(mins) { return (mins % 15 === 0 ? mins * 0.75 : mins) * 60; }
+/**
+ * A show's usual moment for something (where its first title card is, how long after a fade its cards come): the
+ * commonest of the last dozen noted (moments within tol of each other count as one; the latest on a tie), or null.
+ * (Not the middle of the last few: SpongeBob's specials, whose cards come after a long opening (Pest of the West at 73 s,
+ * Atlantis SquarePantis at 200 s), pulled its usual 45 s to 56 s, where nothing is.)
+ */
+function usualMoment(a, tol) {
+  const groups = [];
+  (a || []).slice(-12).forEach((v, k) => {
+    const g = groups.find((x) => Math.abs(x.mid - v) <= tol);
+    if (g) { g.vs.push(v); g.k = k; g.mid = g.vs.slice().sort((x, y) => x - y)[g.vs.length >> 1]; } else groups.push({ vs: [v], k, mid: v });
+  });
+  groups.sort((x, y) => y.vs.length - x.vs.length || y.k - x.k);
+  return groups.length ? groups[0].mid : null;
+}
 // How many episodes a video of secs holds, by the show's usual episode length in minutes (0: not known).
 function partsIn(secs, usualMins) {
   if (!secs || !usualMins) return 0;
@@ -561,6 +576,8 @@ async function scanFile(file, secs, opts) {
   const learned = opts.cardAt != null || afterQuiet.length > 0;
   const quietAll = quick ? wins.map((w) => quietGaps(file, w.from, w.len)) : [];
   let quickTried = 0, quickHits = 0;
+  const cardHits = []; // every title card found: { t, hit }
+  const creditsLooked = new Set(); // parts whose credits were stepped back from (see readFrameNow)
   // (Made ahead, while the video before this one was being read, when that was possible.)
   const allStills = opts.stills || (quick && learned ? [] : prepareStills(file, secs, opts.maxParts));
   const stillsFor = (i) => allStills[i] || (allStills[i] = stills(file, wins[i].from, wins[i].len));
@@ -585,7 +602,11 @@ async function scanFile(file, secs, opts) {
       for (let j = 0; j < got.length; j++) {
         const text = got[j];
         if (text.replace(/[^A-Za-z]/g, '').length >= 3) read.push(text.slice(0, 300));
-        if (opts.isMatch && read.length && (hit = opts.isMatch(read, i))) { after.push(...got.slice(j + 1).map((x) => x.slice(0, 300))); return; }
+        if (opts.isMatch && read.length && (hit = opts.isMatch(read, i))) {
+          // (Not clear enough for a sweep's frame: read on, the other versions may make it clearer.)
+          if (run.minScore && !(hit.score >= run.minScore)) { hit = null; continue; }
+          after.push(...got.slice(j + 1).map((x) => x.slice(0, 300))); return;
+        }
       }
     };
     await tryImgs(imgs);
@@ -595,6 +616,22 @@ async function scanFile(file, secs, opts) {
     if (!hit && likely) await tryImgs(await frameVariants(file, run.t, false, 960));
     // Cards often fade in: near the end of the still moment the lettering is at its clearest.
     if (!hit && likely && run.secs >= 1.5) await tryImgs(await frameVariants(file, run.start + run.secs - 0.4, true));
+    // A cartoon's opening credits come straight after its title card, and a card can be on screen for two seconds over a
+    // moving picture: "The Donut of Shame", lightning flashing behind it, is no still moment and has no fade before it,
+    // so nothing else looks there. Credits read here (SpongeBob's run 10 seconds, three screens): step back a second at a
+    // time until the picture isn't credits any more, and read that for the card. Once per part.
+    if (!hit && likely && run.start != null && !creditsLooked.has(i) && CREDITS.test(read.join(' '))) {
+      creditsLooked.add(i);
+      let misses = 0;
+      for (let n = 0, t = run.start - 1; n < 12 && t > 0 && !hit; n++, t -= 1.2) {
+        if (opts.cancelled && opts.cancelled()) break;
+        const quick = (await readMany(await frameVariants(file, t, false))).join(' ');
+        if (CREDITS.test(quick)) continue; // still the credits: further back
+        await tryImgs(await frameVariants(file, t, true));
+        if (hit) run.t = t;
+        if (hit || ++misses >= 2) break;
+      }
+    }
     const names = (x) => { const m = x.replace(/[^A-Za-z]/g, '').length >= 3 && opts.isMatch([x], i); return !!m && (!hit.entry || m.entry === hit.entry); };
     if (hit && strict && read.concat(strict === 2 ? after : []).filter(names).length < (strict === 2 ? 2 : 1)) { hit = null; run.unsure = true; }
     // A title that's the start of a longer one ("Unfair Science Fair" / "...Redux (Another Story)"): the rest may not have
@@ -609,8 +646,12 @@ async function scanFile(file, secs, opts) {
     }
     // (Not the readings of a title turned down here: the window judges the readings again, more loosely, and would
     // bring it back.)
-    if (read.length && !run.unsure) texts.push({ part: i, t: Math.round(run.t * 10) / 10, start: Math.round(run.start * 10) / 10, secs: run.secs, texts: read });
+    // (A sweep's frame (see sweep) needs a clearer title: of the many frames it reads, one is likely to look a little like one.)
+    if (hit && run.minScore && !(hit.score >= run.minScore)) hit = null;
+    run.read = read;
+    if (read.length && !run.unsure && (!run.onlyHit || hit)) texts.push({ part: i, t: Math.round(run.t * 10) / 10, start: Math.round(run.start * 10) / 10, secs: run.secs, texts: read });
     if (opts.onFrame) opts.onFrame();
+    if (hit) cardHits.push({ t: run.t, hit });
     if (hit && opts.onFound) {
       // How long after the fade to black (and the silence) before it the card was (shows put their cards at the same
       // place each time), and how long that silence was. (Found before the thumbnails were made: the silence stands
@@ -619,6 +660,34 @@ async function scanFile(file, secs, opts) {
       opts.onFound({ part: i, t: run.t, hit, afterBlack: fade ? fade.after : null, afterQuiet: hush ? hush.after : null, quietLen: hush ? hush.len : null });
     }
     return hit;
+  };
+  // A card that isn't a still moment and has no fade before it ("The Donut of Shame": two seconds, lightning flashing
+  // behind it, its credits over moving water) is never among the moments read. When where it should be is known (the
+  // cartoon before it, its card read, ends there by the list's length), read a frame a second around there, nearest
+  // first, until a title is read clearly on its own. (A frame that names nothing is let go: only a found card is kept,
+  // so the many frames read can't add rough readings for the window to misjudge.)
+  const sweep = async (i, at) => {
+    const ts = [];
+    for (let t = Math.max(1, at - 45); t <= Math.min((secs || 1e9) - 2, at + 20); t += 1) ts.push(t);
+    ts.sort((a, b) => Math.abs(a - (at - 8)) - Math.abs(b - (at - 8)));
+    for (const t of ts) {
+      if (opts.cancelled && opts.cancelled()) return null;
+      const quick = { t, start: t, secs: 0, probe: true, onlyHit: true, minScore: 0.75 };
+      let hit = await readFrame(quick, i, false, true);
+      // Words on screen, but no title read from them: read it again every way (at full size too).
+      if (!hit && (quick.read || []).some((x) => (x.match(/[A-Za-z]{3,}/g) || []).length >= 2)) {
+        hit = await readFrame({ t, start: t, secs: 0, probe: true, onlyHit: true, minScore: 0.75 }, i, true, true);
+      }
+      if (hit) return { t, hit };
+    }
+    return null;
+  };
+  // Where the next card should be: after the last card found before `before`, by that episode's length (null: not known).
+  const nextCardAt = (before) => {
+    if (!opts.minutesOf) return null;
+    const prev = cardHits.filter((h) => h.t < before).sort((a, b) => b.t - a.t)[0];
+    const m = prev && opts.minutesOf(prev.hit);
+    return m > 0 ? prev.t + runSecs(m) : null;
   };
   for (let i = 0; i < wins.length; i++) {
     if (opts.cancelled && opts.cancelled()) break;
@@ -652,7 +721,9 @@ async function scanFile(file, secs, opts) {
         afterQuiet.slice(1).forEach((d) => looks.push({ t: gap.b + d, start: gap.b, secs: 0 }));
         if (!afterQuiet.length && !looks.length) looks.push({ t: gap.b + 1.2, start: gap.b, secs: 0 });
       }
-      if (seenAt != null) looks.push({ t: seenAt, start: seenAt, secs: 0 });
+      // Where this show's first card usually is, always among the three looks: second, after the look the gap gives (first
+      // when no gap was found near it: a silence at the very start of the video was taken, and that look came 4th).
+      if (seenAt != null) looks.splice(looks.length && Math.abs(looks[0].t - seenAt) <= 6 ? 1 : 0, 0, { t: seenAt, start: seenAt, secs: 0 });
       for (const look of looks.filter((l, j) => !looks.slice(0, j).some((o) => Math.abs(o.t - l.t) < 1)).slice(0, 3)) {
         if (opts.cancelled && opts.cancelled()) break;
         report(i, 0.1);
@@ -742,6 +813,14 @@ async function scanFile(file, secs, opts) {
         }
       }
     }
+    // Still no card in a later cartoon: read around where the one before it should end (see sweep).
+    if (!found && i > 0 && !(opts.cancelled && opts.cancelled())) {
+      const at = nextCardAt(wins[i].from + wins[i].len);
+      if (at != null && at > wins[i].from - 200 && at < wins[i].from + wins[i].len + 200) {
+        const got = await sweep(i, at);
+        if (got) { found = true; foundHit = got.hit; }
+      }
+    }
     // Deep scan (only when you ask for it): the parts still without a card get many more tries:
     // more frames from each still moment, several sizes, both ways of reading.
     if (opts.deep && !found && !(opts.cancelled && opts.cancelled())) {
@@ -787,7 +866,7 @@ async function scanFile(file, secs, opts) {
           }
           // Only the readings that made the match are kept (see above).
           if (hit) texts.push({ part: i, t: Math.round(tt * 10) / 10, start: Math.round(run.start * 10) / 10, secs: run.secs, texts: hitTexts, deep: true });
-          if (hit) { found = true; foundHit = hit; if (opts.onFound) opts.onFound({ part: i, t: tt, hit }); break deep; }
+          if (hit) { found = true; foundHit = hit; cardHits.push({ t: tt, hit }); if (opts.onFound) opts.onFound({ part: i, t: tt, hit }); break deep; }
         }
       }
     }
@@ -817,8 +896,41 @@ async function scanFile(file, secs, opts) {
       }
     }
   }
+  // A cartoon listed as much shorter than the time from its card to the next card (or to the end of the video): another
+  // one starts in between. SpongeBob's season 5 half-hours often hold three ("Spy Buddies", 11 minutes; "Boat Smarts", 4;
+  // "Good Ol' Whatshisname", 7), and the search above looks for one card per 11 minutes, so the third one's was never
+  // looked for (and Shelf's guess of where it was, 11:46, sat on top of Boat Smarts'). Its card is looked for where the
+  // cartoon before it should end: straight after the black moments there, read clearly on its own.
+  // opts.minutesOf(hit): how long the list says that episode is (null: not known).
+  if (opts.minutesOf && !(opts.cancelled && opts.cancelled())) {
+    const d = secs || 0, hits = cardHits.slice().sort((a, b) => a.t - b.t);
+    let extra = 0;
+    for (let j = 0; j < hits.length && extra < 2 && !(opts.cancelled && opts.cancelled()); j++) {
+      const m = opts.minutesOf(hits[j].hit);
+      if (!(m > 0)) continue;
+      const len = runSecs(m), next = hits[j + 1] ? hits[j + 1].t : d - 40;
+      if (!(next - hits[j].t >= len + 150)) continue;
+      const from = hits[j].t + len * 0.75, to = Math.min(next - 30, hits[j].t + len * 1.3 + 60);
+      if (to - from < 20) continue;
+      const later = await stills(file, from, to - from).catch(() => null);
+      if (!later) continue;
+      const i = parts + extra, ends = hits[j].t + len;
+      runs = later; curBlacks = later.blacks || []; curQuiet = [];
+      const cands = rankRuns(later, ends).filter((r) => r.rightAfterBlack).slice(0, 6);
+      fadeOrder(later.blacks, ends).slice(0, 3).forEach((b) => [0.9, 2].forEach((dt) => cands.push({ t: b.b + dt, start: b.b, secs: 0, probe: true, rightAfterBlack: true })));
+      let got = null;
+      for (const run of cands) {
+        if (opts.cancelled && opts.cancelled()) break;
+        const hit = await readFrame(run, i, true, true);
+        if (hit) { got = { t: run.t, hit }; break; }
+      }
+      if (!got) got = await sweep(i, ends);
+      if (got && !hits.some((h) => h.hit.entry === got.hit.entry)) { extra++; hits.splice(j + 1, 0, got); }
+    }
+    parts += extra;
+  }
   report(wins.length, 0);
   return { texts, frames, parts, quickTried, quickHits };
 }
 
-module.exports = { scanFile, prepareStills, stopOcr, stopOcrSoon, readersRunning: () => readers.length, windowsFor, runSecs, partsIn, readText, readMany, ffmpegPath, stills, quietGaps, frameVariants, letteringLayers, levelled, OCR_READERS };
+module.exports = { scanFile, prepareStills, stopOcr, stopOcrSoon, readersRunning: () => readers.length, windowsFor, runSecs, partsIn, usualMoment, readText, readMany, ffmpegPath, stills, quietGaps, frameVariants, letteringLayers, levelled, OCR_READERS };

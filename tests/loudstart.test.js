@@ -87,6 +87,25 @@ const FF = require('ffmpeg-static');
     r = await fileops.run([Object.assign({}, op, { quiet: { start: 0, end: 500, gain: -40 } })], { library: lib, mode: 'copy', allowed, quieten });
     assert.ok(!r.results[0].ok && /Bad loud start/.test(r.results[0].error));
   });
+  await check('split into two episodes: the first piece has its logo turned down, the second is a plain copy', async () => {
+    const lib = path.join(tmp, 'lib2'); fs.mkdirSync(lib);
+    const allowed = new Set([path.resolve(src)]);
+    const folder = ['TV Shows', 'Show', 'Season 01'];
+    const op = { source: src, quiet: { start: cut.start, end: cut.end, gain: cut.gain },
+      split: [{ start: 0, end: 75, folder, file: 'Show - S01E01.mkv' }, { start: 75, end: secs, folder, file: 'Show - S01E02.mkv' }] };
+    const r = await fileops.run([op], { library: lib, mode: 'copy', allowed, quieten: (a, b, c) => L.apply(a, b, c),
+      writePiece: (f, a, b, to) => require('../desktop/split').writePiece(f, a, b, to) });
+    const res = r.results[0], dir = path.join(lib, ...folder);
+    assert.ok(res.ok && res.split && res.quieted === cut.gain, JSON.stringify(res));
+    assert.deepStrictEqual(fs.readdirSync(dir).sort(), ['Show - S01E01.mkv', 'Show - S01E02.mkv'], 'no temporary files left');
+    const one = path.join(dir, 'Show - S01E01.mkv'), two = path.join(dir, 'Show - S01E02.mkv');
+    assert.ok(Math.abs((await probe.duration(one)) - 75) <= 3 && Math.abs((await probe.duration(two)) - (secs - 75)) <= 3);
+    // The logo, measured as the episode's own start, is no longer louder than the show.
+    const head = (f) => require('child_process').spawnSync(FF, ['-hide_banner', '-t', '6', '-i', f, '-map', '0:a:0', '-af', 'ebur128', '-f', 'null', '-'], { encoding: 'utf8' }).stderr;
+    const peak = (f) => Math.max(...L.readings(head(f)).filter((x) => x.t > 2 && x.t < 4.5).map((x) => x.m));
+    assert.ok(peak(one) < peak(src) + cut.gain + 1.5, 'turned down: ' + peak(one) + ' from ' + peak(src));
+    assert.ok(fs.existsSync(src));
+  });
   fs.rmSync(tmp, { recursive: true, force: true });
   console.log(passed + ' loud start checks passed');
 })().catch((e) => { console.error('FAIL', e.message); process.exit(1); });

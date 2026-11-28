@@ -163,6 +163,27 @@ contextBridge.exposeInMainWorld('shelfNative', {
   audioTracks: (file) => ipcRenderer.invoke('shelf:audioTracks', String(file || '')),
   pickAudioSource: (video) => ipcRenderer.invoke('shelf:pickAudioSource', String(video || '')),
   alignAudio: (video, other, n) => ipcRenderer.invoke('shelf:alignAudio', String(video || ''), String(other || ''), Number(n) || 0),
+  // Convert Videos: smaller, or another format or size, on the graphics card (see desktop/videoconvert.js).
+  vcEncoders: () => ipcRenderer.invoke('shelf:vcEncoders'),
+  vcPick: () => ipcRenderer.invoke('shelf:vcPick'),
+  vcPickFolder: () => ipcRenderer.invoke('shelf:vcPickFolder'),
+  vcInfo: (file) => ipcRenderer.invoke('shelf:vcInfo', String(file || '')),
+  vcEstimate: (file, o) => ipcRenderer.invoke('shelf:vcEstimate', String(file || ''), {
+    codec: String((o && o.codec) || ''), height: Number(o && o.height) || 0, startQ: Number(o && o.startQ) || 0, pictures: !(o && o.pictures === false)
+  }),
+  vcConvert: (file, o) => ipcRenderer.invoke('shelf:vcConvert', String(file || ''), {
+    codec: String((o && o.codec) || ''), height: Number(o && o.height) || 0, q: Number(o && o.q) || 0, container: o && o.container === 'mp4' ? 'mp4' : 'mkv',
+    where: String((o && o.where) || ''), mustShrink: !(o && o.mustShrink === false)
+  }),
+  vcCancel: () => ipcRenderer.invoke('shelf:vcCancel'),
+  vcDone: () => ipcRenderer.invoke('shelf:vcDone'),
+  vcReveal: (file) => ipcRenderer.invoke('shelf:vcReveal', String(file || '')),
+  onVc: (fn) => {
+    const listener = (e, m) => fn({ kind: String((m && m.kind) || ''), file: String((m && m.file) || ''), text: String((m && m.text) || ''),
+      frac: Number(m && m.frac) || 0, left: m && m.left != null ? Number(m.left) : null });
+    ipcRenderer.on('shelf:vcProgress', listener);
+    return () => ipcRenderer.removeListener('shelf:vcProgress', listener);
+  },
   xferStart: () => ipcRenderer.invoke('shelf:xferStart'),
   xferListServer: (where) => ipcRenderer.invoke('shelf:xferListServer', String(where || '')),
   xferListPC: (where) => ipcRenderer.invoke('shelf:xferListPC', String(where || '')),

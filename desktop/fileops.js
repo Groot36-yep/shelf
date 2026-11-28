@@ -356,13 +356,13 @@ async function runShrink(op, from, to, dir, format, mode, opts, res, journal) {
  * (loudstart.js, audiotracks.js). Copy: your original stays. Move: your original goes to the Recycle Bin, only now.
  * Undo removes the copy (as for a song made smaller).
  */
+function checkQuiet(q) {
+  const cut = { start: +q.start, end: +q.end, gain: +q.gain };
+  if (!(cut.start >= 0 && cut.end > cut.start && cut.end <= 31 && cut.gain < 0 && cut.gain >= -24)) throw new Error('Bad loud start');
+  return cut;
+}
 async function runQuiet(op, from, to, mode, opts, res, journal) {
-  let cut = null;
-  if (op.quiet) {
-    const q = op.quiet;
-    cut = { start: +q.start, end: +q.end, gain: +q.gain };
-    if (!(cut.start >= 0 && cut.end > cut.start && cut.end <= 31 && cut.gain < 0 && cut.gain >= -24)) throw new Error('Bad loud start');
-  }
+  const cut = op.quiet ? checkQuiet(op.quiet) : null;
   const tracks = op.tracks || null;
   if (tracks && (typeof tracks !== 'object' || !Array.isArray(tracks.keep))) throw new Error('Bad sound tracks');
   if (cut) await opts.quieten(from, to, cut, tracks);
@@ -403,6 +403,9 @@ async function runSplit(op, from, library, opts, res, journal) {
     return { dir, to, start, end };
   });
   if (new Set(plan.map((p) => p.to.toLowerCase())).size !== plan.length) throw new Error('Two pieces would get the same name');
+  // A loud start (a channel's logo) is turned down in the piece it's in: the first, which starts where the video does.
+  const cut = !isSub && op.quiet && opts.quieten ? checkQuiet(op.quiet) : null;
+  const quietIn = cut ? plan.findIndex((p) => p.start <= 0.05 && cut.end < p.end) : -1;
   for (const p of plan) if (await exists(p.to)) { res.skipped = 'A file with this name already exists: ' + path.basename(p.to); return; }
   const realLibrary = await fsp.realpath(library).catch(() => null);
   for (const p of plan) await checkInsideReal(p.dir, realLibrary);
@@ -429,7 +432,14 @@ async function runSplit(op, from, library, opts, res, journal) {
       }
       const tmp = path.join(p.dir, '.shelf-piece-' + process.pid + '-' + Date.now() + ext);
       await opts.writePiece(from, p.start, p.end, tmp);
-      await moveNoOverwrite(tmp, p.to).catch(async (e) => { await fsp.unlink(tmp).catch(() => {}); throw e; });
+      let piece = tmp;
+      if (k === quietIn) {
+        // (A second copy of the piece with only that stretch of sound turned down; checked before it's used.)
+        piece = path.join(p.dir, '.shelf-piece-' + process.pid + '-' + Date.now() + '-q' + ext);
+        try { await opts.quieten(tmp, piece, cut, null); } finally { await fsp.unlink(tmp).catch(() => {}); }
+        res.quieted = cut.gain;
+      }
+      await moveNoOverwrite(piece, p.to).catch(async (e) => { await fsp.unlink(piece).catch(() => {}); throw e; });
       const st = await fsp.stat(p.to);
       made.push(p.to);
       journal.done.push({ from, to: p.to, split: true, size: st.size });

@@ -544,10 +544,19 @@
       var det = P.detectNumbering(group.map(function (i) { return i.parsed; }), list, +sn);
       var chosen = numbering[id];
       var ctx = chosen ? { mode: chosen, sure: true, segmented: det.segmented } : det;
-      group.forEach(function (i) {
+      var fileCtxOf = function (i, extra) {
         var allCards = (i.cards || []).concat(markCards(i));
-        var fileCtx = Object.assign({}, ctx, { show: c.title, notTitle: notTitleOf(c), file: { minutes: i.minutes || null, cards: allCards.length ? allCards : null, parts: i.cardParts || null } });
-        var r = i.manualEp ? manualResult(i.manualEp) : P.resolveEpisode(i.parsed, list, fileCtx);
+        return Object.assign({}, ctx, extra || {}, { show: c.title, notTitle: notTitleOf(c), file: { minutes: i.minutes || null, cards: allCards.length ? allCards : null, parts: i.cardParts || null } });
+      };
+      // This season's file names numbered another way than the list (a release's own order): most of the files whose title
+      // cards were read hold other episodes than their names say. Then a name alone settles nothing: guesses from it are
+      // asked about (SpongeBob's season 5 files "S05E29E30" held The Inmates of Summer and To Save a Squirrel; with only
+      // the first card read, Shelf named the other "The Two Faces of Squidward" from the name, without asking).
+      var first = group.map(function (i) { return i.manualEp ? null : P.resolveEpisode(i.parsed, list, fileCtxOf(i)); });
+      var read = first.filter(function (r) { return r && (r.how === 'card' || r.how === 'heard'); }), off = read.filter(P.nameWasOff).length;
+      var namesOff = off >= 3 && off >= read.length * 0.5;
+      group.forEach(function (i, gi) {
+        var r = i.manualEp ? manualResult(i.manualEp) : namesOff ? P.resolveEpisode(i.parsed, list, fileCtxOf(i, { namesOff: true })) : first[gi];
         var s = i.parsed.season != null ? i.parsed.season : 1, e = i.parsed.episode || 1;
         i.showKeyId = id;
         i.segmented = !!ctx.segmented;
@@ -686,6 +695,7 @@
     if (how === 'heard') return k('card', ['Heard'], 'Recognised from what’s said at the start of the video');
     if (how === 'manual' || item.handPicked || (v.kind === 'movie' && item.confirmed)) return k('you', ['You chose']);
     if (how === 'date') return k('', ['Air date'], 'From the air date in the file name');
+    if (how === 'length') return k('', ['Length'], 'From the video’s length: the only episode this long near its season (its title card couldn’t be read)');
     var c = current(v);
     return k('quiet', ['File name'], c ? 'From the file name (' + c.score + '% sure)' : 'From the file name');
   }
@@ -1489,7 +1499,7 @@
     $('inspQuiet').hidden = !lq || item.status === 'done' || !!qv.remote;
     if (lq) $('inspQuiet').textContent = quietFor(qv)
       ? '🔉 The loud start (' + fmtClock(lq.start) + '–' + fmtClock(lq.end) + ') will be turned down ' + Math.abs(lq.gain) + ' dB to match the show.'
-      : '🔊 Loud start at ' + fmtClock(lq.start) + '–' + fmtClock(lq.end) + ' (' + Math.round(lq.loud - lq.body) + ' dB louder than the show). ' + (qv.split ? 'Not turned down when a video is split.' : settings.mode === 'link' ? 'Not turned down with Hard Link.' : 'Turn on “Turn down the loud start” in Rename Now to fix it.');
+      : '🔊 Loud start at ' + fmtClock(lq.start) + '–' + fmtClock(lq.end) + ' (' + Math.round(lq.loud - lq.body) + ' dB louder than the show). ' + (settings.mode === 'link' ? 'Not turned down with Hard Link.' : 'Turn on “Turn down the loud start” in Rename Now to fix it.');
 
     renderSound(item);
 
@@ -1712,7 +1722,7 @@
         (cutThere ? ' ' + cutThere + ' of them will be split there: each is read over SSH, cut on this PC (no re-encoding), and its pieces sent back and checked. The originals are kept on the server.' : ' Nothing is copied.');
     }
     // Videos with a loud start (a channel's logo): turned down, unless you say not to.
-    var qs = r.filter(function (i) { return i.loudStart && !i.remote && !i.split && i.fullPath; });
+    var qs = r.filter(function (i) { return i.loudStart && !i.remote && i.fullPath; });
     $('renameQuietRow').hidden = !qs.length || settings.mode === 'link';
     if (qs.length) {
       $('renameQuiet').checked = settings.quietStarts !== false;
@@ -1787,7 +1797,9 @@
         byPath[i.fullPath] = i;
         if (splitOf(i)) {
           var names = pieceNames(i);
-          return { source: i.fullPath, split: splitOf(i).pieces.map(function (pc, k) { return { start: pc.start, end: pc.end, folder: names[k].folder, file: names[k].file }; }) };
+          var sop = { source: i.fullPath, split: splitOf(i).pieces.map(function (pc, k) { return { start: pc.start, end: pc.end, folder: names[k].folder, file: names[k].file }; }) };
+          if (quietFor(i)) sop.quiet = quietFor(i); // its loud start turned down (in the first piece)
+          return sop;
         }
         var p = plexFor(i), op = { source: i.fullPath, folder: p.folder, file: p.file };
         if (i.kind === 'track') { var mx = music.renameExtra(i); if (mx) op.music = mx; } // its new tags and cover
@@ -1805,7 +1817,7 @@
           var item = byPath[r.source];
           if (!item) return;
           if (r.ok && r.to) item.batch = r.batch || null; // which Rename Now this was, for Undo
-          if (r.ok && r.split) { ok++; item._justDone = true; item.status = 'done'; item.error = (r.subtitle ? 'Subtitles split into ' + r.pieces.length + ' file' + (r.pieces.length === 1 ? '' : 's') + ' to match the video.' : 'Split into ' + r.pieces.length + ' files.') + ' Your original was kept where it was.'; item.newPath = r.to; item.sendPaths = r.pieces.slice(); item.sendState = ''; newPaths = newPaths.concat(r.pieces); }
+          if (r.ok && r.split) { ok++; item._justDone = true; item.status = 'done'; item.error = (r.subtitle ? 'Subtitles split into ' + r.pieces.length + ' file' + (r.pieces.length === 1 ? '' : 's') + ' to match the video.' : 'Split into ' + r.pieces.length + ' files.') + (r.quieted ? ' Its loud start was turned down ' + Math.abs(r.quieted) + ' dB.' : '') + ' Your original was kept where it was.'; item.newPath = r.to; item.sendPaths = r.pieces.slice(); item.sendState = ''; newPaths = newPaths.concat(r.pieces); }
           else if (r.ok && r.to) { ok++; item._justDone = true; item.status = 'done'; item.error = r.note || (r.quieted || r.retracked ? [r.quieted ? 'Its loud start was turned down ' + Math.abs(r.quieted) + ' dB.' : '', r.retracked ? soundWords(item, soundFor(item)) + '.' : '', r.trashed ? 'The original is in the Recycle Bin.' : ''].filter(Boolean).join(' ') : r.converted ? 'Made smaller (' + (r.converted === 'opus' ? 'Opus' : 'Ogg Vorbis') + ').' + (r.trashed ? ' The original is in the Recycle Bin.' : '') : ''); item.trashedOriginal = !!r.trashed; item.origPath = item.fullPath; if (settings.mode === 'move') item.fullPath = r.to; item.newPath = r.to; item.sendPaths = [r.to]; item.sendState = ''; newPaths.push(r.to); }
           else if (r.ok || r.skipped) { skipped++; item.error = r.skipped || ''; }
           else { failed++; item.error = 'Couldn’t rename: ' + r.error; }
@@ -2653,8 +2665,13 @@
         var k = e.season + 'x' + e.number;
         if (out[k]) return;
         var ts = peers.map(function (o) { return o.episode.entries[idx] && o.episode.entries[idx].card; }).filter(function (t) { return t != null; }).sort(function (a, b) { return a - b; });
-        if (ts.length < 2) return;
-        var usual = ts[ts.length >> 1];
+        // When the cartoon before it in this file has its card read, and the list says how long that one is, its card is
+        // about where that one ends (a 4-minute "Boat Smarts" read at 11:57 puts "Good Ol' Whatshisname" near 15:57, not at
+        // 11:46 where other files' second cards were, on top of Boat Smarts').
+        var pe = idx > 0 ? rows[idx - 1] : null, pc = pe && out[pe.season + 'x' + pe.number];
+        var ends = pc && !pc.guess && pe.runtime ? pc.t + (pe.runtime % 15 === 0 ? pe.runtime * 0.75 : pe.runtime) * 60 : null;
+        if (ts.length < 2 && ends == null) return;
+        var usual = ends != null && (ts.length < 2 || Math.abs(ends - ts[ts.length >> 1]) > 90) ? ends : ts[ts.length >> 1];
         var looked = (v.cards || []).filter(function (r) { return !r.heard && r.t != null && r.part === idx && Math.abs(r.t - usual) <= 30; })
           .sort(function (a, b) { return Math.abs(a.t - usual) - Math.abs(b.t - usual); })[0];
         var t = looked ? looked.t : usual;
@@ -2689,7 +2706,7 @@
   // A video's loud start to turn down when it's renamed (see desktop/loudstart.js), or null.
   function quietFor(i) {
     var q = i.loudStart;
-    return q && settings.quietStarts !== false && settings.mode !== 'link' && !i.remote && !i.split && i.fullPath ? { start: q.start, end: q.end, gain: q.gain } : null;
+    return q && settings.quietStarts !== false && settings.mode !== 'link' && !i.remote && i.fullPath ? { start: q.start, end: q.end, gain: q.gain } : null;
   }
   function byNumber(es) { return es.slice().sort(function (a, b) { return a.season - b.season || a.number - b.number; }); }
 
@@ -3476,5 +3493,18 @@
     service: tvService,
     order: function () { return settings.order; }
   };
-  window.Shelf = { tv: tvShows, busy: busy, addFiles: addFiles, items: function () { return items; }, setTheme: setTheme, fakeWindows: fakeWindows, _resolveAll: resolveAll, toast: toast, refresh: scheduleRender, serverChanged: serverChanged, checkUndo: checkUndo, music: music };
+  // A video converted in place of the original (Convert Videos): the list follows it to its new file.
+  function swapFile(from, to, size) {
+    var it = items.find(function (i) { return i.fullPath === from; });
+    if (!it) return false;
+    var name = String(to).split(/[\\/]/).pop();
+    it.fullPath = to;
+    if (it.relPath) it.relPath = it.relPath.slice(0, it.relPath.length - it.name.length) + name;
+    it.name = name;
+    if (it.parsed) it.parsed.ext = (/\.([a-z0-9]{2,6})$/i.exec(name) || [])[1] ? /\.([a-z0-9]{2,6})$/i.exec(name)[1].toLowerCase() : it.parsed.ext; // (Rename Now names it with its new file type)
+    if (size) it.size = size;
+    scheduleRender();
+    return true;
+  }
+  window.Shelf = { tv: tvShows, busy: busy, addFiles: addFiles, items: function () { return items; }, selected: function () { return itemById(selectedId); }, swapFile: swapFile, setTheme: setTheme, fakeWindows: fakeWindows, _resolveAll: resolveAll, toast: toast, refresh: scheduleRender, serverChanged: serverChanged, checkUndo: checkUndo, music: music };
 })();

@@ -90,10 +90,26 @@ each one shows a prompt naming the files first:
   when it isn't sure it says so instead of guessing. Everything happens on your computer: nothing is
   uploaded or downloaded, and no pictures are saved. Takes roughly 15–30 seconds per video
   (Deep Scan: 1–3 minutes; Shelf does it by itself for the videos Read Title Cards couldn’t recognise).
+- It knows what isn't a title card: a sign in the picture (the Krusty Krab's) or a channel logo can look a little like a
+  title, so a rough reading has to show the word that tells that title apart ("Plate" for The Krusty Plate, not just
+  "Krusty", which is in 14 SpongeBob titles), and a title of short words ("Pat No Pay") counts only when it's read on
+  its own, not out of a jumble.
+- Half-hours of **three cartoons** (SpongeBob's season 5 has many: Spy Buddies, 11 minutes; Boat Smarts, 4; Good Ol'
+  Whatshisname, 7): when a cartoon is listed as much shorter than the time to the next card, Shelf looks for another
+  card where it should end. A card on screen for only a moment over a moving picture (The Donut of Shame) is found by
+  reading a frame a second around where it should be.
+- **Specials**: a card for a special that's as long as the video (Pest of the West, numbered S05E31E32 by a release
+  and S06E08 on TMDB) is that special. One whose card can't be read (Atlantis SquarePantis' stone lettering) is
+  suggested by its length when it's the only episode near that season as long as the video, for you to check.
+- When most of a season's title cards show its files are numbered another way than the list, a file's name alone
+  settles nothing: guesses from it (the cartoon "it aired with") are asked about instead of taken.
+- Where a show's cards usually are is learned as you go (the commonest place, so a special's long opening doesn't
+  throw it off), so later videos are read faster.
 - While it's there, it also measures how loud the first seconds are. A logo much louder than the show (the
   Nickelodeon one before SpongeBob) is turned down to the show's level by **Rename Now**: only those seconds of sound
   change (re-encoded once, at about the same quality), the picture is copied as it is, and your original is kept (or
-  goes to the Recycle Bin with Move). There's a switch for it in Rename Now.
+  goes to the Recycle Bin with Move). There's a switch for it in Rename Now, and it works when a video is split into
+  episodes too (the first one's logo).
 
 ## Sound tracks: English first, others removed, another language added
 
@@ -166,6 +182,36 @@ S02E20 Gary Takes a Bath". When nothing is missing it says so: **You have all 77
   files whose names don't say which episode they are.
 - From the ⚙ menu you can also pick a show that's only on your server. **Copy the List** copies the missing episodes
   as text, one per line.
+
+## Convert videos: smaller, or another format or size
+
+**Convert Videos…** in the ⚙ menu makes videos smaller, or into H.264 / HEVC / AV1, `.mkv` / `.mp4`, or a smaller
+picture (720p → 480p…). The video picked in the list is already in it; **Add Videos…** takes any video on this PC,
+in the list or not.
+
+Before anything is converted, Shelf tries it: five 6-second moments of the video are made at a few settings and each
+is compared with the original, frame by frame, with VMAF (how Netflix measures what a viewer would notice: 100 is
+identical, 95 and up is very hard to tell apart). Three choices come back, each with **its size, how much smaller (or
+bigger) that is, its score and what the score means in plain words**: *Looks the same*, *Very close* and *Smallest*.
+A moment of the video is shown next to the original (drag the line between them; click to look closer), and Shelf
+says how long converting will take.
+
+- **Why your HandBrake files came out bigger:** most downloaded videos are already squeezed hard, and a "high
+  quality" setting tells the encoder to keep even their blur and blockiness exactly, which takes more space than the
+  original used. Shelf measures instead, and **Only keep it if it's smaller** (on unless you turn it off) leaves a
+  video alone when it wouldn't save space. Measured on a 720p web rip of SpongeBob: *Looks the same* would be 23%
+  bigger, *Very close* is 22% smaller, *Smallest* 39%. An over-sized 480p Dora episode: 57% smaller at *Very close*.
+- **On the graphics card:** with an NVIDIA card the video is read, resized and made on the card, so your processor
+  stays free (0.3 s of processor time for a minute of 720p, against 6 s when the processor reads it). A 23-minute
+  episode takes about 80 seconds on an RTX 3070. Without an NVIDIA card the processor makes H.264 and HEVC, more slowly.
+  AV1 needs an RTX 40-series card or newer.
+- **Everything goes along:** every sound track, subtitles, chapters and the cover are copied as they are (`.mp4`
+  can't hold picture subtitles from Blu-rays and DVDs: Shelf says when it leaves them out). Interlaced video (old TV,
+  DVDs) is deinterlaced; HEVC in `.mp4` is labelled so iPhones and Apple TVs play it.
+- **Safe:** the new file is checked (as long as the original, with all its sound tracks) before it counts, and never
+  written over a file that's there. **Next to the original** names it "Episode (HEVC).mkv"; **In a folder…** keeps
+  the name; **In place of the original** sends the original to the Recycle Bin once the new one is checked (and the
+  list follows the new file). **What do these mean?** in the window explains the formats.
 
 ## Music
 
@@ -281,10 +327,10 @@ to save files in the folders you pick. Shelf tells you if it isn't.
 ```
 app/              the window: index.html, styles, parsing (js/parser.js), lookups (js/sources.js), interface (js/app.js),
                   music matching (js/music.js) and its part of the window (js/musicui.js),
-                  missing episodes (js/missing.js, the counting; js/missingui.js, its sheet)
+                  missing episodes (js/missing.js, the counting; js/missingui.js, its sheet), Convert Videos (js/convertui.js)
 desktop/          main.js (window + security), preload.js (the small bridge), fileops.js (the only code that touches files),
                   server.js + plexsend.js (Send to Plex over SSH), transfer.js (Server Files), showcheck.js (a show's files on the server, for Missing Episodes),
-                  tags.js (music tags), musicbrainz.js (album lookups)
+                  tags.js (music tags), musicbrainz.js (album lookups), videoconvert.js (Convert Videos: measuring and making)
 tests/            npm test; app/tv/sources.smoke.js run the whole app end to end with mocked lookups
 index.html        the download page at groot36-yep.github.io/shelf
 ```

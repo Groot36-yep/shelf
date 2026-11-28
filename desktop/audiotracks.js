@@ -315,4 +315,4 @@ async function align(video, other, otherTrack) {
   return { ok: true, offset, score: Math.round(score * 100) / 100 };
 }
 
-module.exports = { list, apply, remake, align, parseFile, parseTracks, checkPlan, buildArgs, applyArgs, playsFirst, langCode, langName, bestLag, envelope, LANGS };
+module.exports = { list, apply, remake, align, coversOf, parseFile, parseTracks, checkPlan, buildArgs, applyArgs, playsFirst, langCode, langName, bestLag, envelope, LANGS };
