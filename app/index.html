@@ -59,6 +59,7 @@
     <button type="button" role="menuitem" id="shrinkBtn" hidden title="Find FLAC and other lossless songs in your Plex music folder and make them about a sixth of the size (Ogg Vorbis), sounding the same"><span>Make Music Smaller…</span></button>
     <button type="button" role="menuitem" id="dupesBtn" hidden title="Find episodes that are in more than one file on your Plex server (one file and separate files, or two copies), and keep one of each"><span>Find Duplicate Episodes…</span></button>
     <button type="button" role="menuitem" id="missingBtn" title="See which episodes of a show you don’t have yet, in this list and on your Plex server"><span>Missing Episodes…</span></button>
+    <button type="button" role="menuitem" id="convertBtn" hidden title="Make videos smaller, or into another format or size, on your graphics card. See how much smaller and how they’ll look first."><span>Convert Videos…</span></button>
     <button type="button" role="menuitem" id="updatesNav" title="Check for a newer version of Shelf (only when you click)"><span>Check for Updates</span><span class="update-dot" id="updateDot" hidden></span></button>
     <span class="menu-sep" role="separator"></span>
     <button type="button" role="menuitem" data-open="privacy"><span>Privacy</span></button>
@@ -958,6 +959,88 @@
   </form>
 </dialog>
 
+<!-- Convert videos: smaller, or another format or size, made on the graphics card (desktop/videoconvert.js). -->
+<dialog class="sheet vc-sheet" id="vcSheet" aria-labelledby="vcTitle">
+  <form method="dialog">
+    <div class="sheet-head">
+      <span class="sv-art" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="13" height="14" rx="2.5"/><path d="M16 10.5l5-3v9l-5-3"/><path d="M7 12h5M10 9.5 12.5 12 10 14.5"/></svg></span>
+      <div>
+        <h2 id="vcTitle">Convert videos</h2>
+        <p id="vcLead">Make videos smaller, or into another format or size.</p>
+      </div>
+    </div>
+    <div class="vc-body">
+      <div class="vc-side">
+        <div class="vc-files" id="vcFiles" role="listbox" aria-label="Videos to convert"></div>
+        <div class="vc-add">
+          <button class="pill small-pill" type="button" id="vcAdd">Add Videos…</button>
+          <button class="pill small-pill" type="button" id="vcAddList" hidden>Add the List’s Videos</button>
+        </div>
+      </div>
+      <div class="vc-main">
+        <div class="vc-opts">
+          <div class="vc-opt"><span>Format</span>
+            <div class="segmented small" role="group" aria-label="Format" id="vcCodec">
+              <button type="button" data-v="hevc" aria-pressed="true" title="HEVC (H.265, x265): about a quarter smaller than H.264 for the same picture. Plays on most TVs, phones and Plex apps from the last ten years.">HEVC</button>
+              <button type="button" data-v="h264" aria-pressed="false" title="H.264 (AVC, x264): plays on everything, even very old devices, but needs the most space.">H.264</button>
+              <button type="button" data-v="av1" aria-pressed="false" title="AV1: the newest and smallest, but only newer graphics cards can make it.">AV1</button>
+            </div>
+          </div>
+          <div class="vc-opt"><label for="vcHeight">Size</label><select id="vcHeight" class="text"></select></div>
+          <div class="vc-opt"><span>File type</span>
+            <div class="segmented small" role="group" aria-label="File type" id="vcContainer">
+              <button type="button" data-v="mkv" aria-pressed="true" title=".mkv keeps everything: every sound track, every kind of subtitle, the cover. Plex plays it.">.mkv</button>
+              <button type="button" data-v="mp4" aria-pressed="false" title=".mp4 plays on more things (iPhones, editing apps, browsers), but can’t hold picture subtitles from Blu-rays and DVDs.">.mp4</button>
+            </div>
+          </div>
+          <div class="vc-opt"><label for="vcWhere">Put it</label>
+            <select id="vcWhere" class="text">
+              <option value="beside">Next to the original</option>
+              <option value="replace">In place of the original</option>
+              <option value="folder">In a folder…</option>
+            </select>
+          </div>
+        </div>
+        <div class="vc-levels" id="vcLevels" role="radiogroup" aria-label="Quality"></div>
+        <div class="vc-status" id="vcStatus" role="status" aria-live="polite"></div>
+        <figure class="vc-look" id="vcLook" hidden>
+          <div class="vc-pic" id="vcPic" tabindex="0" title="Drag to compare (or ← →). Click to look closer (Enter).">
+            <div class="vc-stage" id="vcStageMade"><img id="vcPicMade" alt="The new version" draggable="false"></div>
+            <div class="vc-orig" id="vcOrigWrap"><div class="vc-stage" id="vcStageOrig"><img id="vcPicOrig" alt="The original" draggable="false"></div></div>
+            <span class="vc-tag left">Original</span><span class="vc-tag right" id="vcPicTag">New</span>
+            <span class="vc-handle" id="vcHandle" aria-hidden="true"></span>
+          </div>
+          <figcaption id="vcCaption"></figcaption>
+        </figure>
+        <details class="vc-explain">
+          <summary>What do these mean?</summary>
+          <dl>
+            <dt>The quality score</dt>
+            <dd>Shelf makes five short moments of the video each way and compares them with the original, frame by frame, using VMAF (how Netflix measures what a viewer would notice). <b>100</b> is identical; <b>95 and up</b> is very hard to tell apart; <b>90</b> is a little softer if you look; under <b>85</b> you’d see it. Every conversion loses a little, so a score is always under 100.</dd>
+            <dt>Why converting can make files bigger</dt>
+            <dd>Most downloaded videos are already squeezed hard. Asking for “high quality” (like HandBrake’s RF 18–20) tells the encoder to keep even the blur and blockiness exactly, which takes more space than the original used. Shelf measures instead, picks the smallest setting that still reaches the quality you chose, and won’t keep a copy that came out bigger.</dd>
+            <dt>H.264, HEVC, AV1</dt>
+            <dd><b>H.264</b> (also called AVC or x264) plays on everything but needs the most space. <b>HEVC</b> (H.265, x265) gives the same picture in about a quarter less space; nearly every TV, phone and Plex app from the last ten years plays it. <b>AV1</b> is smaller again, but only newer graphics cards (NVIDIA RTX 40-series and up) can make it, and older TVs can’t play it.</dd>
+            <dt>.mkv, .mp4, .avi</dt>
+            <dd>These are the box, not the picture inside. <b>.mkv</b> holds anything: several sound tracks, any subtitles, a cover. <b>.mp4</b> plays on more things (iPhones, browsers, editing apps) but can’t hold picture subtitles. <b>.avi</b> is a box from the 1990s that can’t properly hold HEVC or subtitles, so Shelf doesn’t make it (it can read it).</dd>
+            <dt>Size (resolution)</dt>
+            <dd>A smaller picture (720p → 480p) saves a lot of space but loses detail that no setting can bring back, so the score can’t reach “looks the same”. Fine for a phone or a small TV.</dd>
+            <dt>Your graphics card</dt>
+            <dd id="vcCardNote">The card reads, resizes and makes the video, so your processor stays free.</dd>
+          </dl>
+        </details>
+      </div>
+    </div>
+    <div class="sheet-actions vc-actions">
+      <label class="vc-shrink" title="If a video would come out bigger than it is now, leave it as it is"><input type="checkbox" class="switch" id="vcMustShrink" checked> Only keep it if it’s smaller</label>
+      <span class="vc-total" id="vcTotal"></span>
+      <button class="pill" type="button" id="vcStop" hidden>Stop</button>
+      <button class="pill" type="submit" value="cancel" id="vcClose">Close</button>
+      <button class="pill pill-primary" type="button" id="vcGo" disabled>Convert</button>
+    </div>
+  </form>
+</dialog>
+
 <!-- Make music smaller: lossless songs on your server → Ogg Vorbis / Opus next to them, originals set aside. -->
 <dialog class="sheet dupes" id="shrinkSheet" aria-labelledby="shTitle">
   <form method="dialog">
@@ -1247,6 +1330,7 @@
 <script src="js/app.js"></script>
 <script src="js/send.js"></script>
 <script src="js/missingui.js"></script>
+<script src="js/convertui.js"></script>
 <script src="js/transfer.js"></script>
 </body>
 </html>

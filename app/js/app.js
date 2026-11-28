@@ -1489,7 +1489,7 @@
     $('inspQuiet').hidden = !lq || item.status === 'done' || !!qv.remote;
     if (lq) $('inspQuiet').textContent = quietFor(qv)
       ? '🔉 The loud start (' + fmtClock(lq.start) + '–' + fmtClock(lq.end) + ') will be turned down ' + Math.abs(lq.gain) + ' dB to match the show.'
-      : '🔊 Loud start at ' + fmtClock(lq.start) + '–' + fmtClock(lq.end) + ' (' + Math.round(lq.loud - lq.body) + ' dB louder than the show). ' + (qv.split ? 'Not turned down when a video is split.' : settings.mode === 'link' ? 'Not turned down with Hard Link.' : 'Turn on “Turn down the loud start” in Rename Now to fix it.');
+      : '🔊 Loud start at ' + fmtClock(lq.start) + '–' + fmtClock(lq.end) + ' (' + Math.round(lq.loud - lq.body) + ' dB louder than the show). ' + (settings.mode === 'link' ? 'Not turned down with Hard Link.' : 'Turn on “Turn down the loud start” in Rename Now to fix it.');
 
     renderSound(item);
 
@@ -1712,7 +1712,7 @@
         (cutThere ? ' ' + cutThere + ' of them will be split there: each is read over SSH, cut on this PC (no re-encoding), and its pieces sent back and checked. The originals are kept on the server.' : ' Nothing is copied.');
     }
     // Videos with a loud start (a channel's logo): turned down, unless you say not to.
-    var qs = r.filter(function (i) { return i.loudStart && !i.remote && !i.split && i.fullPath; });
+    var qs = r.filter(function (i) { return i.loudStart && !i.remote && i.fullPath; });
     $('renameQuietRow').hidden = !qs.length || settings.mode === 'link';
     if (qs.length) {
       $('renameQuiet').checked = settings.quietStarts !== false;
@@ -1787,7 +1787,9 @@
         byPath[i.fullPath] = i;
         if (splitOf(i)) {
           var names = pieceNames(i);
-          return { source: i.fullPath, split: splitOf(i).pieces.map(function (pc, k) { return { start: pc.start, end: pc.end, folder: names[k].folder, file: names[k].file }; }) };
+          var sop = { source: i.fullPath, split: splitOf(i).pieces.map(function (pc, k) { return { start: pc.start, end: pc.end, folder: names[k].folder, file: names[k].file }; }) };
+          if (quietFor(i)) sop.quiet = quietFor(i); // its loud start turned down (in the first piece)
+          return sop;
         }
         var p = plexFor(i), op = { source: i.fullPath, folder: p.folder, file: p.file };
         if (i.kind === 'track') { var mx = music.renameExtra(i); if (mx) op.music = mx; } // its new tags and cover
@@ -1805,7 +1807,7 @@
           var item = byPath[r.source];
           if (!item) return;
           if (r.ok && r.to) item.batch = r.batch || null; // which Rename Now this was, for Undo
-          if (r.ok && r.split) { ok++; item._justDone = true; item.status = 'done'; item.error = (r.subtitle ? 'Subtitles split into ' + r.pieces.length + ' file' + (r.pieces.length === 1 ? '' : 's') + ' to match the video.' : 'Split into ' + r.pieces.length + ' files.') + ' Your original was kept where it was.'; item.newPath = r.to; item.sendPaths = r.pieces.slice(); item.sendState = ''; newPaths = newPaths.concat(r.pieces); }
+          if (r.ok && r.split) { ok++; item._justDone = true; item.status = 'done'; item.error = (r.subtitle ? 'Subtitles split into ' + r.pieces.length + ' file' + (r.pieces.length === 1 ? '' : 's') + ' to match the video.' : 'Split into ' + r.pieces.length + ' files.') + (r.quieted ? ' Its loud start was turned down ' + Math.abs(r.quieted) + ' dB.' : '') + ' Your original was kept where it was.'; item.newPath = r.to; item.sendPaths = r.pieces.slice(); item.sendState = ''; newPaths = newPaths.concat(r.pieces); }
           else if (r.ok && r.to) { ok++; item._justDone = true; item.status = 'done'; item.error = r.note || (r.quieted || r.retracked ? [r.quieted ? 'Its loud start was turned down ' + Math.abs(r.quieted) + ' dB.' : '', r.retracked ? soundWords(item, soundFor(item)) + '.' : '', r.trashed ? 'The original is in the Recycle Bin.' : ''].filter(Boolean).join(' ') : r.converted ? 'Made smaller (' + (r.converted === 'opus' ? 'Opus' : 'Ogg Vorbis') + ').' + (r.trashed ? ' The original is in the Recycle Bin.' : '') : ''); item.trashedOriginal = !!r.trashed; item.origPath = item.fullPath; if (settings.mode === 'move') item.fullPath = r.to; item.newPath = r.to; item.sendPaths = [r.to]; item.sendState = ''; newPaths.push(r.to); }
           else if (r.ok || r.skipped) { skipped++; item.error = r.skipped || ''; }
           else { failed++; item.error = 'Couldn’t rename: ' + r.error; }
@@ -2689,7 +2691,7 @@
   // A video's loud start to turn down when it's renamed (see desktop/loudstart.js), or null.
   function quietFor(i) {
     var q = i.loudStart;
-    return q && settings.quietStarts !== false && settings.mode !== 'link' && !i.remote && !i.split && i.fullPath ? { start: q.start, end: q.end, gain: q.gain } : null;
+    return q && settings.quietStarts !== false && settings.mode !== 'link' && !i.remote && i.fullPath ? { start: q.start, end: q.end, gain: q.gain } : null;
   }
   function byNumber(es) { return es.slice().sort(function (a, b) { return a.season - b.season || a.number - b.number; }); }
 
@@ -3476,5 +3478,18 @@
     service: tvService,
     order: function () { return settings.order; }
   };
-  window.Shelf = { tv: tvShows, busy: busy, addFiles: addFiles, items: function () { return items; }, setTheme: setTheme, fakeWindows: fakeWindows, _resolveAll: resolveAll, toast: toast, refresh: scheduleRender, serverChanged: serverChanged, checkUndo: checkUndo, music: music };
+  // A video converted in place of the original (Convert Videos): the list follows it to its new file.
+  function swapFile(from, to, size) {
+    var it = items.find(function (i) { return i.fullPath === from; });
+    if (!it) return false;
+    var name = String(to).split(/[\\/]/).pop();
+    it.fullPath = to;
+    if (it.relPath) it.relPath = it.relPath.slice(0, it.relPath.length - it.name.length) + name;
+    it.name = name;
+    if (it.parsed) it.parsed.ext = (/\.([a-z0-9]{2,6})$/i.exec(name) || [])[1] ? /\.([a-z0-9]{2,6})$/i.exec(name)[1].toLowerCase() : it.parsed.ext; // (Rename Now names it with its new file type)
+    if (size) it.size = size;
+    scheduleRender();
+    return true;
+  }
+  window.Shelf = { tv: tvShows, busy: busy, addFiles: addFiles, items: function () { return items; }, selected: function () { return itemById(selectedId); }, swapFile: swapFile, setTheme: setTheme, fakeWindows: fakeWindows, _resolveAll: resolveAll, toast: toast, refresh: scheduleRender, serverChanged: serverChanged, checkUndo: checkUndo, music: music };
 })();

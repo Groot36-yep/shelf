@@ -2,6 +2,19 @@
 
 Where things stand, and what's left to do. Newest first.
 
+## Next (not released yet)
+- **Convert Videos…** (⚙ menu): smaller, or into H.264 / HEVC / AV1, .mkv / .mp4, or a smaller picture, made on the
+  graphics card (NVIDIA NVENC: the card reads, resizes and makes the video; the processor stays free). Shelf tries
+  five short moments first and shows three choices (Looks the same / Very close / Smallest), each with its size, how
+  much smaller or bigger, a quality score (VMAF against the original) in plain words, and a moment next to the
+  original to drag between and zoom. Sizes are estimated from how much the original spends on the same moments
+  (within 2% of the real thing). Won't keep a copy that came out bigger. Next to the original, in a folder, or in place
+  of the original (to the Recycle Bin once checked). Interlaced video deinterlaced; covers, subtitles, chapters and
+  every sound track kept. "What do these mean?" explains H.264 / HEVC / AV1 and .mkv / .mp4 / .avi.
+- Still to do for converting: in Rename Now (convert while renaming) and for videos on your Plex server (copied
+  here and back); AMD and Intel graphics cards (their own encoders; today they use the processor); HDR to SDR for
+  H.264; making the sound smaller too (it's copied as it is).
+
 ## Done (2.11.0)
 - **Sound tracks.** A video's details list its sound tracks (English, Hindi…). Shelf plays your language first
   (Settings → File Names → Sound tracks: play it first, keep only it, or leave them), or untick tracks to remove them.
