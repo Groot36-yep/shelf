@@ -98,6 +98,27 @@ const blank = (t, bg) => `drawbox=enable='between(t,${t},${t + 4})':color=${bg}:
   assert.deepStrictEqual(s.ep, [6, 7, 'card']);
   console.log('  ✓ Ctrl+Z / Ctrl+Y in Inspect');
 
+  // ---- Change… the second episode: its title card on the timeline goes with it (no old name left behind) ----
+  await win.click('#edPanel button:has-text("Change…") >> nth=1');
+  await win.waitForSelector('#epBrowser:not([hidden])');
+  await win.fill('#ebSearch', 'naughty'); await win.keyboard.press('Enter'); await sleep(1200);
+  const chips = await win.$$eval('#edCardList .ed-chip', (x) => x.map((n) => n.textContent));
+  const marks = await win.$$eval('#edParts .ed-card button, .ed-card button', (x) => x.map((n) => n.textContent));
+  console.log('changed:', JSON.stringify(chips), JSON.stringify(marks));
+  assert.ok(chips.some((t) => /Naughty Nautical Neighbors/.test(t)) && !chips.some((t) => /Plankton/.test(t)), 'the card has the new name: ' + chips);
+  assert.ok(!marks.some((t) => /Plankton/.test(t)), 'no marker left for the old episode: ' + marks);
+  assert.deepStrictEqual((await item()).marks, ['8@664'], 'your mark follows it');
+  await win.evaluate(() => { document.activeElement.blur(); });
+  await win.keyboard.press('Control+z'); await sleep(1200);
+  assert.deepStrictEqual((await item()).marks, ['7@664'], 'Ctrl+Z: back to Plankton!');
+  // Remove: the episode's card goes with it.
+  await win.click('#edPanel .ed-mini:has-text("Remove") >> nth=1'); await sleep(1200);
+  assert.ok(!(await win.$$eval('#edCardList .ed-chip', (x) => x.map((n) => n.textContent))).some((t) => /Plankton/.test(t)), 'removed with its episode');
+  await win.evaluate(() => { document.activeElement.blur(); });
+  await win.keyboard.press('Control+z'); await sleep(1200);
+  assert.deepStrictEqual((await item()).marks, ['7@664'], 'Ctrl+Z: back');
+  console.log('  ✓ a changed or removed episode takes its title card with it');
+
   // ---- Remove it, then mark it again and save ----
   await win.click('#edMarkCard'); await sleep(1200);
   s = await item();

@@ -646,10 +646,28 @@
     if (cur) { add(next(cur), 'The next episode'); add(prev(cur), 'The episode before'); }
     return out.slice(0, 3);
   }
+  // An episode swapped for another (Change…) or taken out (Remove): its title card on the timeline goes with it. The
+  // card stays where it is under the new episode's name when that one has none of its own (it's the same card, read
+  // or guessed wrong); otherwise it's dropped. Only once the old episode is nowhere in this file any more.
+  function cardFollows(old, pick) {
+    if (!old || (pick && keyOf(old) === keyOf(pick))) return;
+    var ok = keyOf(old), ents = st.mode === 'split' ? st.parts.map(function (p) { return p.entry; }) : st.oneEntries;
+    if (ents.some(function (e) { return e && keyOf(e) === ok; })) return;
+    var nk = pick ? keyOf(pick) : null, has = nk && st.cards.some(function (c) { return c.key === nk; }), moved = false, mine = false;
+    st.cards = st.cards.reduce(function (out, c) {
+      if (c.key !== ok) { out.push(c); return out; }
+      if (c.manual) mine = true;
+      if (pick && !has && !moved) { moved = true; out.push(Object.assign({}, c, { key: nk, name: pick.name, season: pick.season, number: pick.number, text: '' })); }
+      return out;
+    }, []);
+    if (mine) marksChanged();
+  }
   function setPart(i, x, how) {
     var pick = { season: x.season, number: x.number, name: x.name, runtime: x.runtime || null, how: how || 'manual' };
+    var old = st.parts[i].entry;
     st.parts.forEach(function (p, j) { if (j !== i && p.entry && keyOf(p.entry) === keyOf(pick)) p.entry = null; });
     st.parts[i].entry = pick; st.newKey = keyOf(pick);
+    cardFollows(old, pick);
     drawAll();
     info('Part ' + (i + 1) + ' is ' + code(pick) + ' “' + pick.name + '”.');
   }
@@ -1067,7 +1085,9 @@
           onPick: function (x) {
             var pick = { season: x.season, number: x.number, name: x.name, runtime: x.runtime || null, how: 'manual' };
             if (split) { setPart(it.i, pick); return; }
+            var old = st.oneEntries[it.i];
             st.oneEntries[it.i] = pick;
+            cardFollows(old, pick);
             if (!split && !st.ordered) st.oneEntries.sort(function (p, q) { return p.season - q.season || p.number - q.number; });
             st.newKey = keyOf(pick);
             drawAll();
@@ -1096,7 +1116,7 @@
         if (Math.abs(len - share) > Math.max(120, share * 0.35))
           row.push(el('p', { class: 'ed-len', text: 'This part is ' + fmt(len, false) + ' long; for “' + e.name + '” about ' + fmt(share, false) + ' would be expected. Check the cut' + (st.cuts.length > 1 && it.i && it.i < st.cuts.length ? 's' : '') + ' next to it.' }));
       }
-      if (!split && st.oneEntries.length > 1) row[0].appendChild(el('button', { type: 'button', class: 'ed-mini', title: 'Remove this episode from the name', text: 'Remove', onclick: function () { st.oneEntries.splice(it.i, 1); drawAll(); } }));
+      if (!split && st.oneEntries.length > 1) row[0].appendChild(el('button', { type: 'button', class: 'ed-mini', title: 'Remove this episode from the name', text: 'Remove', onclick: function () { var gone = st.oneEntries.splice(it.i, 1)[0]; cardFollows(gone, null); drawAll(); } }));
       // How we know, and the frame Shelf read, so you can check it.
       if (card) {
         var sure = card.score >= 0.85 ? 'hi' : 'mid';
