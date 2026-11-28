@@ -820,8 +820,9 @@ if (gotLock) app.whenReady().then(() => {
     // The stretches to listen to: the start of each part without a title card read. One episode as long as the
     // video (Mythbusters, Dora): just its start. Several cartoons in one video: the start of each.
     const runSecs = scan.runSecs, partsIn = scan.partsIn; // (see scan.js)
-    // The middle of the last few values (null when there are none).
-    const lastFew = (a) => (a.length ? a.slice(-5).sort((x, y) => x - y)[Math.min(a.length, 5) >> 1] : null);
+    // This show's usual moment for something (the commonest of the last dozen; see scan.js usualMoment).
+    const usualAt = (a, tol) => scan.usualMoment(a, tol);
+    const lastFew = (a) => usualAt(a, 0.6);
     // How long after a silence this show's cards usually come, commonest first (at most three). Some shows always
     // wait the same moment (SpongeBob: 1.1-1.4 s); Phineas and Ferb waits 1, 4.5 or 10 s, depending on the episode.
     const usualGaps = (a) => {
@@ -915,7 +916,7 @@ if (gotLock) app.whenReady().then(() => {
           const r = skipCards ? { texts: [], parts: 0 } : await scan.scanFile(src ? src.url : f, secs, {
             deep, maxParts: nParts, stills: made && made.n === nParts ? made.stills : null,
             // Where the first title card was in this show's other videos (the middle of the last few).
-            cardAt: lastFew(seen.firstCard),
+            cardAt: usualAt(seen.firstCard, 2),
             // How long after a fade to black, and after a silence (and how long that was), this show's cards were.
             cardAfterBlack: lastFew(seen.afterBlack), cardAfterQuiet: usualGaps(seen.afterQuiet), cardQuietLen: lastFew(seen.quietLen),
             // The quick look a moment after the silences, unless this show's cards never come after one. (Not for a video
@@ -923,6 +924,8 @@ if (gotLock) app.whenReady().then(() => {
             // so over SSH it nearly doubled what's fetched, more than the whole file.)
             quick: !src && !(seen.cards >= 3 && !seen.afterQuiet.length),
             isMatch: (texts) => P.matchCardText(texts, entries, near, showFor.get(f), inSeason, notTitle),
+            // How long the list says an episode is (a shorter one than usual leaves room for another cartoon after it).
+            minutesOf: (hit) => (hit && hit.entry && hit.entry.runtime) || null,
             // An episode as long as the video (give or take the credits), and clearly longer than the show's usual one:
             // it's the only one in there. Online lists get lengths wrong (TVmaze has 11-minute "Squid's Day Off" at
             // 30), so one listed as longer than the whole video, or a show listing every cartoon at the half-hour's

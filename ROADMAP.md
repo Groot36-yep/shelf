@@ -14,6 +14,23 @@ Where things stand, and what's left to do. Newest first.
 - Still to do for converting: in Rename Now (convert while renaming) and for videos on your Plex server (copied
   here and back); AMD and Intel graphics cards (their own encoders; today they use the processor); HDR to SDR for
   H.264; making the sound smaller too (it's copied as it is).
+- **Read Title Cards, checked against a whole season** (SpongeBob season 5 as one release numbers it, 20 files, in TMDB's
+  order, every file's real episodes known):
+  - Signs and logos are no longer title cards: the Krusty Krab's sign was "The Krusty Plate" in three files, a channel
+    logo "Night Light", Patchy the Pirate's opening "Pat No Pay". A rough reading now has to show the word that tells
+    the title apart from the show's other titles, and a title of short words has to be read on its own.
+  - Half-hours of three cartoons: the third card is looked for where the second cartoon should end (by the list's
+    lengths). Before, a third episode found by its air date had its marker guessed at 11:46, on top of the second.
+  - Cards that aren't still moments (The Donut of Shame, lightning behind it): read around where they should be.
+  - Specials: one as long as the video, from the next season, is taken from its card (Pest of the West, What Ever
+    Happened to SpongeBob?); with no card read, the only one as long as the video is suggested (Atlantis SquarePantis).
+  - A season whose names are numbered another way (most cards name other episodes): name-only guesses are asked.
+  - Where a show's first card usually is: the commonest place, not the middle of the last five (two specials had
+    moved SpongeBob's from 45 s to 56 s, so the first look at New Digs found nothing and it took 19).
+  - Loud starts are turned down in split episodes too (88 of 100 SpongeBob episodes had kept the loud logo).
+  - Inspect: a changed or removed episode takes its title-card marker with it.
+- Still to do for title cards: cards in lettering the reader can't make out (Goo Goo Gas' slime, Atlantis
+  SquarePantis' stone); a 42-minute special is still searched as four cartoons when its card isn't read.
 
 ## Done (2.11.0)
 - **Sound tracks.** A video's details list its sound tracks (English, Hindi…). Shelf plays your language first

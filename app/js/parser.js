@@ -1064,12 +1064,21 @@
     var res = matchCardTextNow(texts, entries, near, show, nt);
     // "SpongeBob SquarePants" on the logo is one letter-pair away from the episode "SpongeBob SpareParts": a
     // reading that fits the show's name at least as well as the title is the logo, not that episode's card.
+    var fit = function (name) {
+      var t = squash(name);
+      return Math.min.apply(null, (Array.isArray(texts) ? texts : [texts]).map(function (x) { return fuzzyFind(t, squash(x)) / t.length; }).concat([1]));
+    };
     if (res && show && !afterShowName(res.entry.name, show) && titleSimilarity(res.entry.name, show) >= 0.6) {
-      var fit = function (name) {
-        var t = squash(name);
-        return Math.min.apply(null, (Array.isArray(texts) ? texts : [texts]).map(function (x) { return fuzzyFind(t, squash(x)) / t.length; }).concat([1]));
-      };
       if (fit(show) <= fit(res.entry.name)) res = null;
+    }
+    // ...and the same for one long word of the show's name, alone on the logo ("SpongeBob" is two letters from the
+    // 1-minute "SpongeGod"): a reading that fits that word at least as well as a one-word title is the logo.
+    // (Only a one-word title, and never one with that word in it: "SpongeBob's Last Stand" is no logo.)
+    var own = res ? cardWords(res.entry.name).filter(function (w) { return !CARD_STOP[w]; }) : [];
+    if (res && show && own.length === 1 && !afterShowName(res.entry.name, show)) {
+      cardWords(show).filter(function (w) { return w.length >= 6 && !own.some(function (o) { return o.indexOf(w) === 0; }); }).forEach(function (w) {
+        if (res && titleSimilarity(res.entry.name, w) >= 0.6 && fit(w) <= fit(res.entry.name)) res = null;
+      });
     }
     if (cardMemo.size > 5000) cardMemo.clear();
     cardMemo.set(key, res && { i: entries.indexOf(res.entry), score: res.score, l: res.longer ? entries.indexOf(res.longer) : -1 });
@@ -1101,6 +1110,56 @@
   // A reading without the show's usual words (nt), except those of the title it's held against (own).
   function dropUsual(x, nt, own) {
     return x.split(/(\s+)/).map(function (c) { var ws = cardWords(c); return ws.length && ws.every(function (w) { return nt[w] && !own[w]; }) ? ' ' : c; }).join('');
+  }
+  // How many of a list's titles have each word (memoised per list).
+  var wordCounts = new WeakMap();
+  function titleWordCounts(entries) {
+    var c = wordCounts.get(entries);
+    if (c) return c;
+    c = {};
+    entries.forEach(function (e) { if (e.number != null) cardWords(e.name).filter(function (w, i, a) { return a.indexOf(w) === i; }).forEach(function (w) { c[w] = (c[w] || 0) + 1; }); });
+    wordCounts.set(entries, c);
+    return c;
+  }
+  // The word a rough reading has to show for a title to count (null: none needed). Words many of the show's titles
+  // share ("Krusty" is in 14 SpongeBob titles, "Bikini Bottom" in 16) are on screen all the time too (the Krusty Krab's
+  // sign), so they can't tell one title from another:
+  //  - read only as a likeness letter for letter (none of its words read): the title's rarest word, when it's clearly
+  //    rarer than another of its words (the logo's jumble is 0.6 like "Night Light", with no "Light" in it; "Bucket"
+  //    and "Sweet" are about as common, so "BuekeT Bucket" is enough for "Bucket Sweet Bucket");
+  //  - its words read, but only common ones: its rarest word, when that one isn't common.
+  function wordNeeded(top, entries) {
+    var c = titleWordCounts(entries || []), n = function (w) { return c[w] || 0; };
+    // (A title that starts with the show's name is judged by the rest: see afterShowName.)
+    var ws = cardWords(top.judged || top.entry.name).filter(function (w, i, a) { return a.indexOf(w) === i && !CARD_STOP[w] && w.length >= 4; });
+    if (ws.length < 2) return null;
+    var common = Math.max(6, Math.round((entries || []).length / 100));
+    var rarest = ws.slice().sort(function (x, y) { return n(x) - n(y) || y.length - x.length; })[0];
+    if (!top.ws) { var most = Math.max.apply(null, ws.map(n)); return most >= 3 && n(rarest) * 2 <= most ? rarest : null; }
+    // (Read means read as a word: a long word's loose likeness somewhere in a jumble ("Clarinetland" in the readings of a
+    // door sign saying "SQUIDWARD") doesn't count.)
+    var read = ws.filter(function (w) { return wordHit(w, top.tokens || [], null) === 1; });
+    return n(rarest) < common && read.length && read.every(function (w) { return n(w) >= common; }) ? rarest : null;
+  }
+  function shortTitleRead(top) {
+    var ws = cardWords(top.judged || top.entry.name).filter(function (w) { return !CARD_STOP[w]; });
+    if (!ws.length || ws.some(function (w) { return w.length > 3; })) return true;
+    return (top.clean || []).some(function (x) {
+      var rw = cardWords(x);
+      if (rw.length > ws.length + 3) return false;
+      // (Two thirds of its words, each exactly or one letter off ("Sp: Day"), and at least half of them exactly: the "vs."
+      // of "vs. The Big One" may be too small to read.)
+      var exact = ws.filter(function (w) { return rw.indexOf(w) >= 0; }).length;
+      var found = ws.filter(function (w) { return rw.some(function (t) { return t === w || (t.length >= 2 && Math.abs(t.length - w.length) <= 1 && editDist(w, t, 1) <= 1); }); }).length;
+      return exact * 2 >= ws.length && found * 3 >= ws.length * 2;
+    });
+  }
+  // Was it read? As a word (see wordHit, without the loose likeness across readings), or letter for letter inside one
+  // reading with at most a third of it wrong.
+  function rarestRead(top, entries) {
+    var w = wordNeeded(top, entries);
+    if (!w || wordHit(w, top.tokens || [], null) === 1) return true;
+    return (top.s || []).some(function (x) { return fuzzyFind(w, x) <= Math.floor(w.length / 3); });
   }
   function matchCardTextNow(texts, entries, near, show, nt) {
     var all = (Array.isArray(texts) ? texts : [texts]).map(dropCredits);
@@ -1168,7 +1227,7 @@
           if (!others.some(function (w) { return !!wordHit(w, tokens, blob); })) best = 0;
         }
         // (subIn: how long the reading was that the title's letters were found in, for the check below.)
-        if (!top1 || best > top1.score) top1 = { entry: e, score: best, ws: ws, scattered: subIn > t.length * 1.25, tokens: tokens, words: seenWords };
+        if (!top1 || best > top1.score) top1 = { entry: e, score: best, ws: ws, scattered: subIn > t.length * 1.25, tokens: tokens, words: seenWords, s: s, blob: blob, clean: clean, judged: name };
       });
       if (top1) scored.push(top1);
     });
@@ -1206,6 +1265,13 @@
     var letters = {}; squash(top.entry.name).split('').forEach(function (c) { letters[c] = 1; });
     if (!top.ws && Object.keys(letters).length <= 5) need = Math.max(need, 0.8);
     if (top.score < need) return null;
+    // A title's words that many of the show's titles share ("Krusty" is in 14 SpongeBob titles, "Bikini Bottom" in 16)
+    // are also on screen all the time (the Krusty Krab's sign). A rough reading has to show the word that tells this
+    // title apart: "THE KRYST;- RAB" (the sign) looks like "The Krusty Plate" letter for letter, but has no "Plate".
+    if (top.score < CLEAR_READ && !rarestRead(top, entries)) return null;
+    // A title of only short words ("Pat No Pay") turns up by chance inside a jumble ("… [ pan Pay 4 row …" on Patchy the
+    // Pirate's opening): it counts only read in a short reading that's little more than the title, every word in it.
+    if (!shortTitleRead(top)) return null;
     // A rival whose every word read is also one of this title's, with more of this title's words read besides ("Bee
     // Story" from "Story", next to "...Science Fair Redux (Another Story)"), is no real alternative.
     if (rival && rival.words.length && top.words.length >= rival.words.length + 2 && rival.words.every(function (w) { return top.words.indexOf(w) >= 0; })) rival = null;
@@ -1287,14 +1353,26 @@
    * words on screen, never a title (see matchCardText).
    * Returns { season, number, end, name, how: 'title'|'number'|'halfhour'|'date', sure, note } or null.
    */
+  /** A result whose title cards (or what was heard) name none of the episodes the file's name points to. */
+  function nameWasOff(r) { return !!(r && r.nameOff); }
   function resolveEpisode(parsed, list, ctx) {
-    return lengthDoubt(resolveFrom(parsed, list, ctx), ctx || {});
+    var r = resolveFrom(parsed, list, ctx);
+    // Nothing listed where the name points ("S05E23E24" read as two half-hours of a season with fewer), no title card
+    // naming anything, and only one episode near that season as long as the video: that one, suggested (asked).
+    var mins = ctx && ctx.file && ctx.file.minutes;
+    if (!r && mins && parsed.season != null) {
+      var alt = onlyAsLong(mins, list, parsed.season, []);
+      if (alt) return { season: alt.season, number: alt.number, end: null, name: alt.name, how: 'length', sure: false, entries: [alt],
+        note: 'This video is ' + Math.round(mins) + ' minutes long, the length of S' + pad2(alt.season) + 'E' + pad2(alt.number) + ' “' + alt.name + '” (' + alt.runtime +
+          ' minutes), the only episode near this season that long. Its title card couldn’t be read: check it.' };
+    }
+    return lengthDoubt(r, ctx || {}, list);
   }
   // A video much longer than what it was matched to, with no title card to back the match, is worth a
   // look: a half-hour file holding "one 11-minute cartoon", or a 45-minute file holding one 22-minute
   // episode, more likely holds another episode too, or is a different one altogether. (Only when the
   // video's length is known, after Check Lengths or Read Title Cards, and the list gives every episode's length.)
-  function lengthDoubt(r, ctx) {
+  function lengthDoubt(r, ctx, list) {
     var mins = ctx.file && ctx.file.minutes, es = r && r.entries;
     if (!r || !r.sure || !mins || r.how === 'card' || r.how === 'heard' || !es || !es.length || es.some(function (e) { return !e.runtime; })) return r;
     var listed = es.reduce(function (t, e) { return t + e.runtime; }, 0);
@@ -1304,11 +1382,39 @@
     r.sure = false;
     r.note = 'This video is ' + Math.round(mins) + ' minutes long, but ' + what + ' ' + (es.length === 1 ? 'is' : 'are') + ' listed at ' +
       listed + ' minutes. It may hold another episode too, or be a different one.';
+    // A special (Atlantis SquarePantis, 43 minutes) whose file is named like an ordinary pair of cartoons ("S05E23E24"):
+    // when one episode of this season or the ones either side is as long as the video, and no other one is, it's most
+    // likely that one. Suggested, for you to check (its title card couldn't be read).
+    var alt = onlyAsLong(mins, list, r.season, es);
+    if (alt) {
+      return { season: alt.season, number: alt.number, end: null, name: alt.name, how: 'length', sure: false, entries: [alt],
+        note: 'This video is ' + Math.round(mins) + ' minutes long, the length of S' + pad2(alt.season) + 'E' + pad2(alt.number) + ' “' + alt.name + '” (' + alt.runtime +
+          ' minutes), the only episode near this season that long. The file’s name says ' + what + ' (' + listed + ' minutes). Its title card couldn’t be read: check it.' };
+    }
     return r;
+  }
+  // An episode clearly longer than the show's usual one (at least 18 minutes, and 1.4 times the middle of the list's
+  // lengths) that's as long as a video of mins minutes (give or take 10%).
+  function isSpecialFitting(e, mins, list) {
+    if (!e || !e.runtime || !mins) return false;
+    var ls = (list || []).filter(function (x) { return x.runtime > 0 && x.season >= 1; }).map(function (x) { return x.runtime; }).sort(function (a, b) { return a - b; });
+    var usual = ls.length ? ls[ls.length >> 1] : 0;
+    return e.runtime >= Math.max(18, usual * 1.4) && Math.abs(e.runtime - mins) <= Math.max(2, e.runtime * 0.1);
+  }
+  // The one episode of season (or the seasons either side) as long as a video of mins minutes, give or take 8% (and
+  // clearly longer than the episodes named), or null when none or several are.
+  function onlyAsLong(mins, list, season, named) {
+    var longest = Math.max.apply(null, (named || []).map(function (e) { return e.runtime || 0; }).concat([0]));
+    var fit = (list || []).filter(function (e) {
+      return e.number != null && e.season >= 1 && Math.abs(e.season - season) <= 1 && e.runtime && e.runtime >= Math.max(18, longest * 1.4) &&
+        Math.abs(e.runtime - mins) <= Math.max(2, e.runtime * 0.08) && (named || []).indexOf(e) < 0;
+    });
+    return fit.length === 1 ? fit[0] : null;
   }
   function resolveFrom(parsed, list, ctx) {
     ctx = Object.assign({}, ctx || {});
     var cardAt = {}; // "1x6" → seconds into the video where that cartoon's title card shows
+    var cardOff = false; // the title cards read name none of the episodes the file's name points to
     var season = parsed.season != null ? parsed.season : 1;
     var file = ctx.file || {};
     // The video's own length settles "one cartoon or a half-hour" for this file.
@@ -1336,11 +1442,16 @@
       var r = { season: first.season, number: first.number, end: last.number > first.number ? last.number : null, name: joinNames(entries), how: how, sure: sure, note: note || '',
         // The cartoons in this file, in order (used to offer splitting it into one file each).
         entries: entries.map(function (e) { return { season: e.season, number: e.number, name: e.name, runtime: e.runtime || null, card: cardAt[e.season + 'x' + e.number] != null ? cardAt[e.season + 'x' + e.number] : null }; }) };
+      if (how === 'card' || how === 'heard') r.nameOff = cardOff;
       var now = 'S' + pad2(r.season) + 'E' + pad2(r.number) + (r.end ? '-E' + pad2(r.end) : '');
       // A title card from another season than the name says (one the list has): a misnamed file is usually off by a
       // few episodes, not seasons, so that's likelier text on screen ("THE SAN FRANCISCO" in a 2003 Mythbusters).
       // A question, then, not an answer.
-      if ((how === 'card' || how === 'heard') && r.sure && !noNumber && !parsed.airdate && r.season !== season &&
+      // ...except a special, clearly longer than the show's usual episode and as long as the video, from the season next to
+      // it: "Pest of the West" (24 minutes, S06E08 on TMDB) in a file named "S05E31E32". Release groups number specials
+      // their own way, and a misread card is very unlikely to also be the one episode that fits the video's length.
+      var fillsIt = how === 'card' && entries.length === 1 && Math.abs(r.season - season) <= 1 && isSpecialFitting(first, file.minutes, list);
+      if ((how === 'card' || how === 'heard') && r.sure && !noNumber && !parsed.airdate && r.season !== season && !fillsIt &&
         (list || []).some(function (e) { return e.season === season && e.number != null; })) {
         r.sure = false;
         r.note = (how === 'heard' ? 'What’s said at the start fits ' + now + ' (' + r.name + ')' : 'A title card reads as ' + now + ' (' + r.name + ')') +
@@ -1405,6 +1516,8 @@
         var mm = c.mark ? pool.filter(function (e) { return e.season === c.mark.season && e.number === c.mark.number; }).map(function (e) { return { entry: e, score: 2 }; })[0] || null
           : c.heard ? (heardEntry(c) ? { entry: heardEntry(c), score: 1.5, heard: true, hs: c.heard.score || 0, hm: c.heard.margin || 0, alts: c.heard.alts || [] } : null)
             : matchCardText(c.texts, pool, near, ctx.show || parsed.title, inSeason, ctx.notTitle);
+        // A short of a minute or two (a promo, "SpongeGod") is never what a long video holds: a reading of it is something else.
+        if (mm && !c.mark && mm.entry.runtime && mm.entry.runtime <= 2 && file.minutes >= 10) mm = null;
         var slot = c.mark ? 'm' + ci : c.part;
         if (mm && (!best[slot] || mm.score > best[slot].score)) best[slot] = Object.assign({ t: c.t }, mm);
       });
@@ -1435,6 +1548,7 @@
       var found = Object.keys(best).sort(function (a, b) { return a - b; }).map(function (k) { return best[k].entry; })
         .filter(function (e, i, arr) { return arr.indexOf(e) === i; })
         .sort(function (a, b) { return a.season - b.season || a.number - b.number; });
+      cardOff = !!(exp.length && found.length && !found.some(function (e) { return exp.indexOf(e) >= 0; }));
       // Known only from what was heard (no title card read): said so, as "heard".
       var cardHow = Object.keys(best).length && Object.keys(best).every(function (k) { return best[k].heard; }) ? 'heard' : 'card';
       // The file's name already gives an episode title, and the video says another episode: never overruled
@@ -1497,9 +1611,10 @@
         }
         if (g && g.length > found.length && (ctx.mode === 'halfhours' || parts > 1 || !together)) {
           // Only trust that guess if the file's own number points at the same half-hour.
-          var agrees = exp.length && exp.every(function (e) { return g.indexOf(e) >= 0; });
+          // (Not when this season's names are known to be numbered another way: see ctx.namesOff.)
+          var agrees = exp.length && !ctx.namesOff && exp.every(function (e) { return g.indexOf(e) >= 0; });
           var cardSays = (cardHow === 'heard' ? 'Heard “' : 'Title card: “') + joinNames(found) + '”';
-          return out(g, cardHow, !!agrees, agrees ? '' : noNumber ? cardSays + '. The rest is what aired with it.'
+          return out(g, cardHow, !!agrees, agrees ? '' : noNumber || ctx.namesOff ? cardSays + '. The rest is what aired with it' + (ctx.namesOff ? ' (this season’s file names are numbered differently from the list, so they can’t settle it). Check it.' : '.')
             : cardSays + ', but the file’s name points to ' + codeOf(exp.length ? exp : g) + '.');
         }
         if (together) return out(found, cardHow, true);
@@ -1524,19 +1639,22 @@
     }
     // 2. Numbers, read the way this show's files are numbered. (No number, and no title card read: no guess.)
     if (noNumber) return null;
+    // This season's names are numbered another way than the list (most title cards read in it named other episodes than
+    // the names say): a number alone is a guess, asked about.
+    var offNote = 'Known only by its file name, and this season’s file names are numbered differently from the list (most of the title cards Shelf read in it named other episodes). Check it, or use Inspect… to find its title cards.';
     var entries = seasonEntries(list, season);
     var n = parsed.episode || 1, end = parsed.episodeEnd || (hour ? n + 1 : n);
     if (ctx.mode === 'halfhours') {
       var groups = halfHourGroups(entries);
       var g1 = groups[n - 1], g2 = groups[end - 1] || g1;
       if (!g1) return null;
-      return out(g1.concat(g2 === g1 ? [] : groups.slice(n, end).reduce(function (a, g) { return a.concat(g); }, [])), 'halfhour', ctx.sure !== false);
+      return out(g1.concat(g2 === g1 ? [] : groups.slice(n, end).reduce(function (a, g) { return a.concat(g); }, [])), 'halfhour', ctx.sure !== false && !ctx.namesOff, ctx.namesOff ? offNote : '');
     }
     var a = entries.filter(function (e) { return e.number === n; })[0];
     if (!a) return null;
     var b = entries.filter(function (e) { return e.number === end; })[0] || a;
     var picked = entries.filter(function (e) { return e.number >= a.number && e.number <= b.number; });
-    var r = out(picked, 'number', ctx.sure !== false);
+    var r = out(picked, 'number', ctx.sure !== false && !ctx.namesOff, ctx.namesOff ? offNote : '');
     if (ctx.sure === false && !r.note) r.note = 'This show splits each half-hour into separate cartoons. Is this file one cartoon or a whole half-hour? Answer on the show’s shelf, at the top of its files.';
     return r;
   }
@@ -1617,6 +1735,7 @@
     findDuplicates: findDuplicates,
     keepFor: keepFor,
     resolveEpisode: resolveEpisode,
+    nameWasOff: nameWasOff,
     matchByTitle: matchByTitle,
     cardSpot: cardSpot,
     CLEAR_READ: CLEAR_READ,

@@ -90,10 +90,26 @@ each one shows a prompt naming the files first:
   when it isn't sure it says so instead of guessing. Everything happens on your computer: nothing is
   uploaded or downloaded, and no pictures are saved. Takes roughly 15–30 seconds per video
   (Deep Scan: 1–3 minutes; Shelf does it by itself for the videos Read Title Cards couldn’t recognise).
+- It knows what isn't a title card: a sign in the picture (the Krusty Krab's) or a channel logo can look a little like a
+  title, so a rough reading has to show the word that tells that title apart ("Plate" for The Krusty Plate, not just
+  "Krusty", which is in 14 SpongeBob titles), and a title of short words ("Pat No Pay") counts only when it's read on
+  its own, not out of a jumble.
+- Half-hours of **three cartoons** (SpongeBob's season 5 has many: Spy Buddies, 11 minutes; Boat Smarts, 4; Good Ol'
+  Whatshisname, 7): when a cartoon is listed as much shorter than the time to the next card, Shelf looks for another
+  card where it should end. A card on screen for only a moment over a moving picture (The Donut of Shame) is found by
+  reading a frame a second around where it should be.
+- **Specials**: a card for a special that's as long as the video (Pest of the West, numbered S05E31E32 by a release
+  and S06E08 on TMDB) is that special. One whose card can't be read (Atlantis SquarePantis' stone lettering) is
+  suggested by its length when it's the only episode near that season as long as the video, for you to check.
+- When most of a season's title cards show its files are numbered another way than the list, a file's name alone
+  settles nothing: guesses from it (the cartoon "it aired with") are asked about instead of taken.
+- Where a show's cards usually are is learned as you go (the commonest place, so a special's long opening doesn't
+  throw it off), so later videos are read faster.
 - While it's there, it also measures how loud the first seconds are. A logo much louder than the show (the
   Nickelodeon one before SpongeBob) is turned down to the show's level by **Rename Now**: only those seconds of sound
   change (re-encoded once, at about the same quality), the picture is copied as it is, and your original is kept (or
-  goes to the Recycle Bin with Move). There's a switch for it in Rename Now.
+  goes to the Recycle Bin with Move). There's a switch for it in Rename Now, and it works when a video is split into
+  episodes too (the first one's logo).
 
 ## Sound tracks: English first, others removed, another language added
 
