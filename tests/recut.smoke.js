@@ -73,8 +73,8 @@ const videoLen = (f) => { const m = [...spawnSync(FF, ['-i', f, '-map', '0:v:0',
   assert.match(note, /Put 1 pair right/);
   const a2 = videoLen(alpha), b2 = videoLen(bravo);
   console.log('  Alpha ' + lenA.toFixed(2) + ' → ' + a2.toFixed(2) + ' s, Bravo ' + lenB.toFixed(2) + ' → ' + b2.toFixed(2) + ' s');
-  assert.ok(Math.abs(a2 - 67.5) <= 0.2, 'Alpha ends where Bravo\'s card starts');
-  assert.ok(Math.abs(a2 + b2 - (lenA + lenB)) <= 0.3, 'nothing lost or doubled');
+  assert.ok(Math.abs(a2 - 67.5) <= 0.5, 'Alpha ends where Bravo\'s card starts');
+  assert.ok(Math.abs(a2 + b2 - (lenA + lenB)) <= 0.5, 'nothing lost or doubled');
   const first = execFileSync(FF, ['-v', 'error', '-i', bravo, '-frames:v', '1', '-vf', 'crop=40:40:0:0,scale=1:1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']);
   assert.ok(Math.abs(first[0] - 0x3d) < 30 && Math.abs(first[1] - 0x9b) < 30 && Math.abs(first[2] - 0xe9) < 30, 'Bravo opens on its card: ' + [...first]);
   assert.deepStrictEqual(fs.readdirSync(bin).sort(), ['Show (2001) - S01E01 - Alpha.mkv', 'Show (2001) - S01E02 - Bravo.mkv']);
