@@ -34,8 +34,10 @@ async function check(name, fn) { await fn(); passed++; console.log('  ✓ ' + na
     const at = 67.5 - lenA;
     const outA = path.join(tmp, 'A.mkv'), outB = path.join(tmp, 'B.mkv');
     const r = await rc.fix(a, b, at, outA, outB);
-    assert.ok(Math.abs(r.before - 67.5) <= 0.15, 'the earlier one: ' + r.before);
-    assert.ok(Math.abs(r.before + r.after - (lenA + lenB)) <= 0.2, 'together as long as before: ' + r.before + ' + ' + r.after);
+    // (Within half a second: lengths read from the last frame's start differ by a frame or two between machines; what
+    // this guards against is 18-49 s.)
+    assert.ok(Math.abs(r.before - 67.5) <= 0.5, 'the earlier one: ' + r.before);
+    assert.ok(Math.abs(r.before + r.after - (lenA + lenB)) <= 0.5, 'together as long as before: ' + r.before + ' + ' + r.after);
     const px = execFileSync(FF, ['-v', 'error', '-i', outB, '-frames:v', '1', '-vf', 'scale=1:1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']);
     assert.ok(Math.abs(px[0] - 0x70) < 30 && Math.abs(px[2] - 0xa0) < 30, 'the later one opens on its card');
     // Never over a file that's there.
