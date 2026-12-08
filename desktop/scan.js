@@ -501,13 +501,19 @@ function runSecs(mins) { return (mins % 15 === 0 ? mins * 0.75 : mins) * 60; }
  * Atlantis SquarePantis at 200 s), pulled its usual 45 s to 56 s, where nothing is.)
  */
 function usualMoment(a, tol) {
+  const all = usualMoments(a, tol);
+  return all.length ? all[0] : null;
+}
+// ...and every such moment, commonest first (SpongeBob's sixth season: 46 s in most videos, 87 s after House Fancy's longer
+// opening; with only the one, a video read after House Fancy looked near 87 s alone and missed Spongicus at 46 s).
+function usualMoments(a, tol) {
   const groups = [];
   (a || []).slice(-12).forEach((v, k) => {
     const g = groups.find((x) => Math.abs(x.mid - v) <= tol);
     if (g) { g.vs.push(v); g.k = k; g.mid = g.vs.slice().sort((x, y) => x - y)[g.vs.length >> 1]; } else groups.push({ vs: [v], k, mid: v });
   });
   groups.sort((x, y) => y.vs.length - x.vs.length || y.k - x.k);
-  return groups.length ? groups[0].mid : null;
+  return groups.map((g) => g.mid);
 }
 // How many episodes a video of secs holds, by the show's usual episode length in minutes (0: not known).
 function partsIn(secs, usualMins) {
@@ -695,6 +701,15 @@ async function scanFile(file, secs, opts) {
     // Where this show's first title card was in the videos read before this one (most shows put it in the same
     // place every time).
     const seenAt = i === 0 && opts.cardAt != null && opts.cardAt >= wins[i].from && opts.cardAt <= wins[i].from + wins[i].len ? opts.cardAt : null;
+    // (And the other places it was, at most two: a look at each too.)
+    // (Also where a first card is when nothing has been learned: after one video whose card came late, House Fancy's at 87 s,
+    // the next one looked near 87 s alone and missed Penny Foolish at 46 s.)
+    const alsoAt = [];
+    if (seenAt != null) {
+      (opts.cardAtAlso || []).slice(0, 2).concat(i === 0 ? [wins[i].likely] : []).forEach((t) => {
+        if (t >= wins[i].from && t <= wins[i].from + wins[i].len && Math.abs(t - seenAt) > 6 && !alsoAt.some((o) => Math.abs(o - t) <= 6)) alsoAt.push(t);
+      });
+    }
     let k = 0, found = false, foundHit = null;
     runs = null; curBlacks = [];
     const tried = []; // moments a moment after a fade already read for this part
@@ -724,7 +739,10 @@ async function scanFile(file, secs, opts) {
       // Where this show's first card usually is, always among the three looks: second, after the look the gap gives (first
       // when no gap was found near it: a silence at the very start of the video was taken, and that look came 4th).
       if (seenAt != null) looks.splice(looks.length && Math.abs(looks[0].t - seenAt) <= 6 ? 1 : 0, 0, { t: seenAt, start: seenAt, secs: 0 });
-      for (const look of looks.filter((l, j) => !looks.slice(0, j).some((o) => Math.abs(o.t - l.t) < 1)).slice(0, 3)) {
+      // (The other places come right after it, and count beyond the three.)
+      const at = looks.findIndex((l) => l.t === seenAt);
+      if (alsoAt.length) looks.splice(at + 1, 0, ...alsoAt.map((t) => ({ t, start: t, secs: 0 })));
+      for (const look of looks.filter((l, j) => !looks.slice(0, j).some((o) => Math.abs(o.t - l.t) < 1)).slice(0, 3 + alsoAt.length)) {
         if (opts.cancelled && opts.cancelled()) break;
         report(i, 0.1);
         quickTried++;
@@ -764,6 +782,15 @@ async function scanFile(file, secs, opts) {
       if (seenAt != null) {
         const near = tryRuns.findIndex((r) => Math.abs(r.t - seenAt) <= 3);
         if (near > 0) tryRuns.unshift(tryRuns.splice(near, 1)[0]);
+        // ...and the still moment nearest each other place it was, right after (or a look there, when none is near).
+        alsoAt.slice().reverse().forEach((t) => {
+          // (The nearest within 8 s: the default spot, 50 s, is a guess; SpongeBob's cards are at 46 s.)
+          let n2 = -1;
+          tryRuns.forEach((r, j) => { if (j > 0 && Math.abs(r.t - t) <= 8 && (n2 < 0 || Math.abs(r.t - t) < Math.abs(tryRuns[n2].t - t))) n2 = j; });
+          // ...and looks 4 s either side of it (a card zooming in, Penny Foolish's, has no still moment).
+          const side = [t - 4, t, t + 4].filter((x) => x >= wins[i].from).map((x) => ({ t: x, start: x, secs: 0, probe: true, rightAfterBlack: true }));
+          tryRuns.splice(1, 0, ...(n2 > 0 ? [tryRuns.splice(n2, 1)[0]] : []), ...side);
+        });
       }
       // Title cards come after a black fade, often fading in, sometimes over a moving picture (Phineas and Ferb's, a few
       // seconds in, over a panning shot): besides the still moments, look a moment after the black fades nearest to
@@ -933,4 +960,4 @@ async function scanFile(file, secs, opts) {
   return { texts, frames, parts, quickTried, quickHits };
 }
 
-module.exports = { scanFile, prepareStills, stopOcr, stopOcrSoon, readersRunning: () => readers.length, windowsFor, runSecs, partsIn, usualMoment, readText, readMany, ffmpegPath, stills, quietGaps, frameVariants, letteringLayers, levelled, OCR_READERS };
+module.exports = { scanFile, prepareStills, stopOcr, stopOcrSoon, readersRunning: () => readers.length, windowsFor, runSecs, partsIn, usualMoment, usualMoments, readText, readMany, ffmpegPath, stills, quietGaps, frameVariants, letteringLayers, levelled, OCR_READERS };

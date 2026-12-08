@@ -85,6 +85,18 @@ eq(code(P.resolveEpisode(r, sb7, { segmented: true, file: { minutes: 23, parts: 
 const lone = sb7.map((e) => Object.assign({}, e, { aired: '2009-01-0' + e.number }));
 const later = P.resolveEpisode(r, lone, { segmented: true, file: { minutes: 23, parts: 2, cards: [{ part: 0, texts: ['x7 Q# ]'] }, { part: 1, texts: ['STUCK IN THE WRINGER'] }] } });
 ok(code(later) === 'S7E4 ?' && /not the first/.test(later.note), 'only a later cartoon\'s card: checked, not "Ready" (' + (later && later.note) + ')');
+// One card read in a video twice that episode's length: never one sure episode, even when a scene change further in was
+// taken for another cartoon starting (S06E01: "House Fancy" read, "Krabby Road" not). Shelf's guess for the other one
+// skips episodes whose cards other videos in the folder read.
+{
+  const sb6 = [[13, 'House Fancy'], [14, 'No Nose Knows'], [15, 'Patty Caper'], [16, 'Plankton\'s Regular']].map(([number, name]) => ({ season: 6, number, name, runtime: 11, aired: '2008-06-' + number }));
+  const one = { minutes: 23.3, parts: 2, cards: [{ part: 0, t: 86.8, texts: ['House Fancy'] }, { part: 1, t: 700, texts: [], boundary: true }] };
+  const guess = P.resolveEpisode(P.parseFilename('SpongeBob SquarePants S06E01.mkv'), sb6, { file: one });
+  ok(code(guess) === 'S6E13-E14 ?' && /long enough for 2 episodes/.test(guess.note), 'one card, twice as long: asked, with the next one as the guess (' + code(guess) + ')');
+  const skip = P.resolveEpisode(P.parseFilename('SpongeBob SquarePants S06E01.mkv'), sb6, { file: one, held: { '6x14': 1, '6x15': 1 } });
+  eq(skip && skip.entries.map((e) => e.number), [13, 16], '…not one another video holds');
+  ok(!skip.sure && /no other video here holds/.test(skip.note), '…and says so (' + (skip && skip.note) + ')');
+}
 // A half-hour file named S01E09 that really holds E6 and E7: the second card read only roughly ("P a kto") still
 // counts, as it did while reading the video (it's the cartoon right after the one read clearly).
 {
@@ -156,6 +168,14 @@ eq(card(['The Battie of Bikini Bottom']), 'The Battle of Bikini Bottom', '…one
 const sold = [{ season: 10, number: 44, name: 'Sold!' }, { season: 2, number: 11, name: 'Wormy' }];
 eq(P.matchCardText(['porters, + old'], sold, []), null, '"porters, + old" is not "Sold!"');
 eq((P.matchCardText(['SOLD!'], sold, []) || {}).entry, sold[0], '"SOLD!" on its own is');
+// A door sign, "SQUIDWARD'S BATHROOM - DO NOT ENTER - unless you are Squidward" (S06E12), read roughly: Squidward is in
+// many titles, and "Clarinetland" got only the part credit of a few letters in the right order. Not that title.
+const squids = ['Squidward in Clarinetland', 'Squidward\'s Suicide', 'Professor Squidward', 'Giant Squidward', 'Squidward the Unfriendly Ghost', 'Squidward\'s School for Grown-Ups']
+  .map((name, i) => ({ season: 6 + (i % 2), number: 20 + i, name }));
+eq(P.matchCardText(['SOUDWARD\'S D0 Nor ENTER', 'UAE TS So | 4 Loaliie A', '"suum MDS’ D0 NoT INTER', 'HAL AD | SOUIDWRRD\'S i | i ! t A = | A H |'], squids, [], 'SpongeBob SquarePants'), null,
+  'a sign saying "Squidward" isn\'t "Squidward in Clarinetland"');
+eq(((P.matchCardText(['SQUiDWARD in CLaRiNeTLAND'], squids, [], 'SpongeBob SquarePants') || {}).entry || {}).name, 'Squidward in Clarinetland', '…the card itself still is');
+eq(((P.matchCardText(['SQUiDWARD', 'in', 'CLaRiNeTLANb'], squids, [], 'SpongeBob SquarePants') || {}).entry || {}).name, 'Squidward in Clarinetland', '…even with a slip');
 // The show's own logo isn't an episode's title card.
 const spare = [{ season: 4, number: 30, name: 'SpongeBob SpareParts' }, { season: 7, number: 1, name: 'Tentacle-Vision' }];
 eq(P.matchCardText(['nickelodeon', 'SpongeBob SquarePants'], spare, [], 'SpongeBob SquarePants'), null, 'the "SpongeBob SquarePants" logo is not "SpongeBob SpareParts"');
