@@ -73,6 +73,8 @@
     $('rcHelp').hidden = !found.length;
     sync();
     $('rcGo').onclick = function () {
+      if (running) return;
+      running = true;
       var picks = picked().map(function (x) { return x.n; });
       d.close();
       var job = shelf().busy('Putting ' + picks.length + ' pairs right…', false, function () { native.recutStop(); job.set('Stopping after this one…'); });
@@ -81,7 +83,7 @@
         if (p.kind === 'send') job.set('Sending pair ' + (p.index + 1) + ' of ' + p.of + ' to your Plex server and checking it…');
       });
       native.recutFix(picks).then(function (r) {
-        unlisten(); job.done();
+        unlisten(); job.done(); running = false;
         var ok = r.results.filter(function (x) { return x.ok; }), bad = r.results.filter(function (x) { return x.error; });
         var sent = ok.filter(function (x) { return x.server === 'replaced'; }), notSent = ok.filter(function (x) { return x.server === 'failed'; });
         toast(ok.length
@@ -91,7 +93,7 @@
             (bad.length ? ' ' + bad.length + ' didn’t work (' + bad[0].error + ').' : '')
           : r.stopped ? 'Stopped. Nothing was changed.' : bad.length ? 'Couldn’t put them right: ' + bad[0].error : 'Nothing was changed.');
         if (shelf() && shelf().refresh) shelf().refresh();
-      }, function (e) { unlisten(); job.done(); toast('Couldn’t put them right: ' + plain(e)); });
+      }, function (e) { unlisten(); job.done(); running = false; toast('Couldn’t put them right: ' + plain(e)); });
     };
     d.showModal();
   }

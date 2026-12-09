@@ -200,6 +200,107 @@ function makeSandbox(nativeOverrides) {
     assert.match(getEl('toast').textContent, /Couldn’t change it/, 'shows error toast instead of success toast');
   }
 
-  console.log('1 renderer fix check passed');
+  // 2. send.js: pickSpace, pickDupes, and pickShrink hold the `fixing` lock until the async SSH job finishes.
+  {
+    let finishDelete = null, finishAside = null, finishShrink = null;
+    let spareListCalls = 0, dupeScanCalls = 0, shrinkListCalls = 0;
+    const { sandbox, getEl } = makeSandbox({
+      server: () => Promise.resolve({ set: true, hasLogin: true, host: 'plex.local', movies: '/m', tv: '/t', music: '/mu', options: {} }),
+      plexSpareList: () => { spareListCalls++; return Promise.resolve({ files: [{ path: '/m/a.mkv.shelf-original', size: 100, kind: 'original' }] }); },
+      plexSpareDelete: () => new Promise((r) => { finishDelete = () => r({ results: [{ path: '/m/a.mkv.shelf-original', ok: true }] }); }),
+      plexLibraryScan: () => {
+        dupeScanCalls++;
+        return Promise.resolve({
+          total: 2,
+          files: [
+            { remote: '/t/Show/Season 01/Show - S01E01.mkv', relPath: 'TV Shows/Show/Season 01/Show - S01E01.mkv', name: 'Show - S01E01.mkv', size: 100 },
+            { remote: '/t/Show/Season 01/Show - S01E01-E02.mkv', relPath: 'TV Shows/Show/Season 01/Show - S01E01-E02.mkv', name: 'Show - S01E01-E02.mkv', size: 200 }
+          ]
+        });
+      },
+      plexSetAside: () => new Promise((r) => { finishAside = () => r({ results: [{ remote: '/t/Show/Season 01/Show - S01E01.mkv', ok: true }] }); }),
+      plexShrinkList: () => { shrinkListCalls++; return Promise.resolve({ files: [{ path: '/mu/A/01.flac', rel: 'A/01.flac', size: 1000 }] }); },
+      plexShrink: () => new Promise((r) => { finishShrink = () => r({ results: [{ ok: true, before: 1000, after: 200 }] }); })
+    });
+    sandbox.Shelf = { busy: () => ({ set() {}, done() {} }), items: () => [], toast() {}, checkUndo() {}, serverChanged() {} };
+    vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'app', 'js', 'send.js'), 'utf8'), sandbox);
+    const flush = () => new Promise((r) => setTimeout(r, 15));
+    await flush(); // let initial server() populate `st`
+
+    // Free Up Space
+    getEl('spaceBtn').click();
+    await flush();
+    assert.strictEqual(spareListCalls, 1);
+    getEl('spGo').click();
+    await flush();
+    getEl('spaceBtn').click(); // must be ignored while plexSpareDelete is still running
+    await flush();
+    assert.strictEqual(spareListCalls, 1, 'pickSpace must keep fixing lock while plexSpareDelete is in flight');
+    finishDelete();
+    await flush();
+
+    // Find Duplicates
+    getEl('dupesBtn').click();
+    await flush();
+    assert.strictEqual(dupeScanCalls, 1);
+    getEl('dpGo').click();
+    await flush();
+    getEl('dupesBtn').click(); // must be ignored while plexSetAside is still running
+    await flush();
+    assert.strictEqual(dupeScanCalls, 1, 'pickDupes must keep fixing lock while plexSetAside is in flight');
+    finishAside();
+    await flush();
+
+    // Make Music Smaller
+    getEl('shrinkBtn').click();
+    await flush();
+    assert.strictEqual(shrinkListCalls, 1);
+    getEl('shGo').click();
+    await flush();
+    getEl('shrinkBtn').click(); // must be ignored while plexShrink is still running
+    await flush();
+    assert.strictEqual(shrinkListCalls, 1, 'pickShrink must keep fixing lock while plexShrink is in flight');
+    finishShrink();
+    await flush();
+    // Once finished, lock is released again.
+    getEl('spaceBtn').click();
+    await flush();
+    assert.strictEqual(spareListCalls, 2, 'fixing lock is released after async job completes');
+    getEl('spaceSheet').close();
+  }
+
+  // 3. recutui.js: holds `running` lock throughout recutFix so a second scan cannot start concurrently.
+  {
+    let scanCalls = 0, finishFix = null;
+    const { sandbox, getEl } = makeSandbox({
+      recutScan: () => {
+        scanCalls++;
+        return Promise.resolve({
+          checked: 1, server: false, serverSetUp: false, unread: [],
+          found: [{ n: 0, before: 'Show - S01E01.mkv', after: 'Show - S01E02.mkv', at: 5, onServer: false }]
+        });
+      },
+      recutFix: () => new Promise((r) => { finishFix = () => r({ results: [{ ok: true }], stopped: false, rescanned: 0 }); })
+    });
+    sandbox.Shelf = { busy: () => ({ set() {}, done() {} }), toast() {}, refresh() {} };
+    vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'app', 'js', 'recutui.js'), 'utf8'), sandbox);
+    const flush = () => new Promise((r) => setTimeout(r, 15));
+
+    getEl('recutBtn').click();
+    await flush();
+    assert.strictEqual(scanCalls, 1);
+    getEl('rcGo').click();
+    await flush();
+    getEl('recutBtn').click(); // must be blocked while recutFix is running
+    await flush();
+    assert.strictEqual(scanCalls, 1, 'recutui must hold running lock while recutFix is in flight');
+    finishFix();
+    await flush();
+    getEl('recutBtn').click(); // allowed again once recutFix settles
+    await flush();
+    assert.strictEqual(scanCalls, 2, 'recutui releases running lock after recutFix completes');
+  }
+
+  console.log('3 renderer fix checks passed');
   process.exit(0);
 })().catch((e) => { console.error('FAIL', e); process.exit(1); });

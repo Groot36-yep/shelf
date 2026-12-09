@@ -754,7 +754,10 @@
     document.querySelectorAll('#dpPref button').forEach(function (b) { b.onclick = function () { if (b.dataset.pref !== pref) setPref(b.dataset.pref); }; });
     setPref(pref);
     return new Promise(function (resolve) {
+      var done = false;
       $('dpGo').onclick = function () {
+        if (done) return;
+        done = true;
         var videos = [];
         groups.forEach(function (g) { g.files.forEach(function (f) { if (!keep[f.remote]) videos.push(f.remote); }); });
         // Their subtitles go with them ("Show - S01E01.en.srt" beside "Show - S01E01.mkv").
@@ -770,7 +773,7 @@
           toast('Set aside ' + ok.length + ' file' + (ok.length === 1 ? '' : 's') + ' on your server' + (bad.length ? ', ' + bad.length + ' couldn’t be (' + bad[0].error + ')' : '') + '.' + (res.rescanned ? ' Plex is rescanning.' : '') + ' Undo puts them back.');
         }, function (e) { job.done(); toast(why(e).text || 'Couldn’t set them aside.'); }).then(resolve);
       };
-      d.addEventListener('close', function once() { d.removeEventListener('close', once); resolve(); });
+      d.addEventListener('close', function once() { d.removeEventListener('close', once); if (!done) resolve(); });
       d.showModal();
     });
   }
@@ -827,7 +830,10 @@
     ].filter(Boolean));
     sync();
     return new Promise(function (resolve) {
+      var done = false;
       $('spGo').onclick = function () {
+        if (done) return;
+        done = true;
         var paths = files.filter(function (f) { return del[f.path]; }).map(function (f) { return f.path; });
         d.close();
         var job = shelf().busy('Deleting ' + paths.length + ' files on your server…');
@@ -839,7 +845,7 @@
           toast('Deleted ' + ok.length + ' file' + (ok.length === 1 ? '' : 's') + ', freeing ' + mb(total(freed)) + ' on your server' + (bad.length ? '. ' + bad.length + ' couldn’t be deleted (' + bad[0].error + ')' : '') + '.');
         }, function (e) { job.done(); toast(why(e).text || 'Couldn’t delete them.'); }).then(resolve);
       };
-      d.addEventListener('close', function once() { d.removeEventListener('close', once); resolve(); });
+      d.addEventListener('close', function once() { d.removeEventListener('close', once); if (!done) resolve(); });
       d.showModal();
     });
   }
@@ -890,7 +896,10 @@
     }))]);
     sync();
     return new Promise(function (resolve) {
+      var done = false;
       $('shGo').onclick = function () {
+        if (done) return;
+        done = true;
         var paths = picked().map(function (f) { return f.path; });
         d.close();
         var job = shelf().busy('Making ' + paths.length + ' songs smaller…', false, function () { native.plexShrinkStop(); job.set('Stopping after this song…'); });
@@ -908,7 +917,7 @@
             : (res.stopped ? 'Stopped.' : bad.length ? 'Couldn’t make them smaller: ' + bad[0].error : 'Nothing was changed.'));
         }, function (e) { if (unlisten) unlisten(); job.done(); toast(why(e).text || 'Couldn’t make them smaller.'); }).then(resolve);
       };
-      d.addEventListener('close', function once() { d.removeEventListener('close', once); resolve(); });
+      d.addEventListener('close', function once() { d.removeEventListener('close', once); if (!done) resolve(); });
       d.showModal();
     });
   }
