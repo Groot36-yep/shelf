@@ -15,6 +15,7 @@ const crypto = require('crypto');
 const fileops = require('./fileops');
 const appicon = require('./appicon');
 const probe = require('./probe');
+const { protocolArgs } = require('./ffproto');
 const P = require('../app/js/parser.js');
 // Title-card reading (and its text readers) is loaded the first time you use it.
 let scanLoaded = null;
@@ -312,7 +313,7 @@ if (gotLock) app.whenReady().then(() => {
       const { spawn } = require('child_process');
       const ff = require('ffmpeg-static').replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
       return await new Promise((resolve, reject) => {
-        const c = spawn(ff, ['-hide_banner', '-nostdin', '-loglevel', 'error', '-ss', String(Math.max(0, t)), '-i', file, '-frames:v', '1', '-an', '-sn',
+        const c = spawn(ff, ['-hide_banner', '-nostdin', '-loglevel', 'error', ...protocolArgs(file), '-ss', String(Math.max(0, t)), '-i', file, '-frames:v', '1', '-an', '-sn',
           '-vf', 'scale=' + w + ':-2', '-f', 'image2pipe', '-vcodec', 'mjpeg', '-q:v', '5', '-'], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
         track(owner, c);
         const chunks = []; c.stdout.on('data', (d) => chunks.push(d));
@@ -384,7 +385,7 @@ if (gotLock) app.whenReady().then(() => {
       const { spawn } = require('child_process');
       const ff = require('ffmpeg-static').replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
       const fps = n / (to - from);
-      const args = ['-hide_banner', '-nostdin', '-loglevel', 'error'].concat(keyOnly ? ['-skip_frame', 'nokey'] : [],
+      const args = ['-hide_banner', '-nostdin', '-loglevel', 'error'].concat(protocolArgs(file), keyOnly ? ['-skip_frame', 'nokey'] : [],
         ['-ss', String(from), '-t', String(to - from), '-i', file, '-an', '-sn', '-dn',
           // After a seek on the input, timestamps start again at 0, so the frame grid starts at 0 too.
           '-vf', 'fps=' + fps.toFixed(6) + ':start_time=0,scale=' + w + ':-2,tile=' + n + 'x1', '-frames:v', '1',
@@ -603,7 +604,7 @@ if (gotLock) app.whenReady().then(() => {
       const { spawn } = require('child_process');
       const ff = require('ffmpeg-static').replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
       const err = await new Promise((resolve) => {
-        const c = spawn(ff, ['-hide_banner', '-nostdin', '-i', file], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+        const c = spawn(ff, ['-hide_banner', '-nostdin', ...protocolArgs(file), '-i', file], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
         // (A stalled stream from the server never holds it up for long.)
         const timer = setTimeout(() => { try { c.kill(); } catch (x) { /* gone */ } }, 30000);
         let e = ''; c.stderr.on('data', (d) => { if (e.length < 20000) e += d; });
