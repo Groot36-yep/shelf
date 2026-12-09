@@ -672,9 +672,10 @@
   // Shelf trusts episode TITLES first, and only then the numbers.
 
   function normEp(s) {
-    // (A hyphen inside a word joins it: "Pre-Hibernation" and "Prehibernation" are the same title.)
+    // (A hyphen inside a word joins it: "Pre-Hibernation" and "Prehibernation" are the same title;
+    // "♥" reads as "heart", and backticks/curly quotes act as apostrophes.)
     return ' ' + String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
-      .replace(/&/g, ' and ').replace(/'/g, '').replace(/([a-z0-9])-(?=[a-z0-9])/g, '$1').replace(/[^a-z0-9]+/g, ' ').replace(/\s+/g, ' ').trim() + ' ';
+      .replace(/&/g, ' and ').replace(/♥/g, ' heart ').replace(/['’`]/g, '').replace(/([a-z0-9])-(?=[a-z0-9])/g, '$1').replace(/[^a-z0-9]+/g, ' ').replace(/\s+/g, ' ').trim() + ' ';
   }
 
   function seasonEntries(list, season) {
@@ -821,19 +822,18 @@
   var CARD_STOP = { the: 1, a: 1, an: 1, of: 1, and: 1, in: 1, to: 1, for: 1, on: 1, at: 1, or: 1, not: 1, it: 1, is: 1, do: 1, be: 1 };
   // (...though "What Do It Do?" read letter for letter is still that title, not a one-word one.)
   var CARD_SHORT = { it: 1, is: 1, do: 1, be: 1 };
-  var CARD_EVERYDAY = {}; ('what who how why where when you your we me my all one two get got go out up no yes day time new ' +
-    'big good best this that there here now let').split(' ').forEach(function (w) { CARD_EVERYDAY[w] = 1; });
+  var CARD_EVERYDAY = {}; ('what whats who whos how why where wheres when you your we me my all one two get got go out up no yes day time new ' +
+    'big good best this that thats there theres here heres now let lets happy birthday').split(' ').forEach(function (w) { CARD_EVERYDAY[w] = 1; });
   // How much of a title's words appear in what was read (each word allowed a few OCR slips, more for long words).
   // Readings of the same frame are pooled: one version may catch "SPONGEBOB'S", another "LAST", another "STAND".
   // How a word of a title shows up in a set of words read: 1 = clearly, 0 < x < 1 = a near miss
   // of a long word, 'weak' = a 4-letter word with one wrong letter (only trusted next to another word).
   function wordHit(w, tokens, blob) {
     if (tokens.indexOf(w) >= 0) return 1;
-    if (w.length <= 5) {
-      // Short words: exact, or (5 letters) one wrong letter in the same place. Anything looser is
-      // too easy to fake by chance in a busy picture ("ine" isn't "Mine", "wary" isn't "Gary").
+    if (w.length <= 5 || CARD_EVERYDAY[w]) {
+      // Short words (and everyday contractions like "where's"): exact, or (5+ letters) at most one wrong letter.
       var one = function (t) { return t.length === w.length && editDist(w, t, 1) <= 1; };
-      if (w.length === 5 && tokens.some(one)) return 1;
+      if (w.length >= 5 && tokens.some(one)) return 1;
       if (w.length === 4 && tokens.some(one)) return 'weak';
       return 0;
     }
@@ -852,7 +852,7 @@
   // How much of a title's words appear in what was read. Readings of the same frame are pooled: one
   // version may catch "SPONGEBOB'S", another "LAST", another "STAND".
   // found (optional): the title's real words that were read are added to it (to compare two titles' evidence).
-  function wordScore(title, tokens, blob, perReading, found) {
+  function wordScore(title, tokens, blob, perReading, found, clean) {
     var ws = cardWords(title).filter(function (w, i, a) { return a.indexOf(w) === i; }); // "Mine … Mine" counts once
     var hit = ws.map(function (w) { return wordHit(w, tokens, blob); });
     // A title with only one short real word ("Not Normal", "Pickles") rests on that word alone,
@@ -868,7 +868,14 @@
       var homes = perReading.filter(function (rt) { var h = wordHit(w1, rt); return h === 1 || h === 'weak' || h >= 0.5; });
       // (On its own means read exactly there: one letter off, once, among a frame's many readings is chance — "pater" in
       // "} 1) CET pater" was "The Paper" in a Patchy the Pirate scene. One letter off counts when two readings have it.)
-      var alone = homes.some(function (rt) { return rt.length <= 3 && rt.indexOf(w1) >= 0; });
+      var alone = homes.some(function (rt) {
+        if (rt.length > 3 || rt.indexOf(w1) < 0) return false;
+        if (!clean) return true;
+        var idx = perReading.indexOf(rt), raw = idx >= 0 ? clean[idx] : '';
+        if (!raw) return true;
+        var nonSp = raw.replace(/\s+/g, '').length, alnum = raw.replace(/[^a-z0-9]/gi, '').length;
+        return cardWords(raw).length <= 3 && (!nonSp || alnum >= nonSp * 0.65);
+      });
       if (!alone && homes.length < 2) hit[j1] = 0;
       // ...and even a long one-word title allows only about one slip per four letters.
       else if (w1.length >= 9 && !tokens.some(function (t) { var cap1 = Math.floor(w1.length / 4); return Math.abs(t.length - w1.length) <= cap1 && editDist(w1, t, cap1) <= cap1; })) hit[j1] = 0;
@@ -969,21 +976,38 @@
    */
   function matchHeard(heard, entries, opts) {
     opts = opts || {};
-    var said = heardWords(heard && heard.text);
-    if (opts.ignore) said = said.filter(function (w) { return !opts.ignore[w]; });
+    var rawSaid = heardWords(heard && heard.text);
+    var said = opts.ignore ? rawSaid.filter(function (w) { return !opts.ignore[w]; }) : rawSaid;
     if (said.length < 8 || !entries || !entries.length) return null;
-    var saidSet = {}, saidPairs = {}, at = {};
+    var saidSet = {}, saidPairs = {}, at = {}, rawPairs = {};
     said.forEach(function (w, k) { saidSet[w] = 1; (at[w] = at[w] || []).push(k); if (k) saidPairs[said[k - 1] + ' ' + w] = 1; });
+    rawSaid.forEach(function (w, k) { if (k) rawPairs[rawSaid[k - 1] + ' ' + w] = 1; });
     // Two words of a title said close together (within a few words): the title itself, not chance.
     var close = function (a, b) { return (at[a] || []).some(function (i) { return (at[b] || []).some(function (j) { return i !== j && Math.abs(i - j) <= 4; }); }); };
+    // A show-wide common word ("test" on MythBusters) is ignored on its own, but still counts when said
+    // right next to another, non-ignored word of the same title ("drug test" for "Poppy-Seed Drug Test").
+    var titleAdj = function (name, w) {
+      for (var k = 0; k < name.length; k++) {
+        if (name[k] !== w) continue;
+        if (k > 0 && saidSet[name[k - 1]] && rawPairs[name[k - 1] + ' ' + w]) return true;
+        if (k + 1 < name.length && saidSet[name[k + 1]] && rawPairs[w + ' ' + name[k + 1]]) return true;
+      }
+      return false;
+    };
     var docs = entries.map(function (e) {
-      var name = heardWords(e.name), about = heardWords(e.about), set = {}, pairs = {};
+      var name = heardWords(e.name), about = heardWords(e.about), set = {}, pairs = {}, namePairs = {};
       about.forEach(function (w) { set[w] = Math.max(set[w] || 0, 1); });
       // A word of the title counts double when another word of the title is said with it (or it's the whole title).
-      name.forEach(function (w) { set[w] = name.length === 1 || name.some(function (x) { return x !== w && close(w, x); }) ? 2 : Math.max(set[w] || 0, 1); });
+      name.forEach(function (w, k) {
+        var paired = name.some(function (x) { return x !== w && close(w, x); }) ||
+          (k > 0 && rawPairs[name[k - 1] + ' ' + w] && (saidSet[name[k - 1]] || saidSet[w])) ||
+          (k + 1 < name.length && rawPairs[w + ' ' + name[k + 1]] && (saidSet[name[k + 1]] || saidSet[w]));
+        set[w] = name.length === 1 || paired ? 2 : Math.max(set[w] || 0, 1);
+        if (k) namePairs[name[k - 1] + ' ' + w] = 1;
+      });
       [name, about].forEach(function (ws) { ws.forEach(function (w, k) { if (k) pairs[ws[k - 1] + ' ' + w] = 1; }); });
       var aboutSet = {}; about.forEach(function (w) { aboutSet[w] = 1; });
-      return { e: e, set: set, pairs: pairs, len: Object.keys(set).length, name: name, about: aboutSet };
+      return { e: e, set: set, pairs: pairs, namePairs: namePairs, len: Object.keys(set).length, name: name, about: aboutSet };
     });
     var df = {};
     docs.forEach(function (d) { Object.keys(d.set).forEach(function (w) { df[w] = (df[w] || 0) + 1; }); });
@@ -996,12 +1020,16 @@
     var scored = docs.map(function (d) {
       var sc = 0, hits = [], ab = 0;
       Object.keys(d.set).forEach(function (w) {
-        if (!saidSet[w]) return;
+        if (!saidSet[w] && !(opts.ignore && opts.ignore[w] && titleAdj(d.name, w))) return;
         var v = idf(w); if (v <= 0.05) return;
         sc += v * d.set[w]; hits.push({ w: w, v: v * d.set[w] });
         if (d.about[w]) ab += v; // the same, from the description alone (each word once)
       });
-      Object.keys(d.pairs).forEach(function (p) { if (saidPairs[p]) sc += 1.5 * (idf(p.split(' ')[0]) + idf(p.split(' ')[1])) / 2; });
+      Object.keys(d.pairs).forEach(function (p) {
+        var ps = p.split(' ');
+        var ok = saidPairs[p] || (d.namePairs[p] && rawPairs[p] && (saidSet[ps[0]] || saidSet[ps[1]]));
+        if (ok) sc += 1.5 * (idf(ps[0]) + idf(ps[1])) / 2;
+      });
       // Long descriptions share more words by chance (short ones aren't helped: an episode with only a title
       // would otherwise win on one or two common words).
       sc = sc / Math.max(1, 0.6 + 0.4 * d.len / avg);
@@ -1021,7 +1049,8 @@
     // was heard.
     var heardTitle = function (d) {
       var tw = d.name.filter(function (w, k, a) { return a.indexOf(w) === k; });
-      if (tw.length && tw.filter(function (w) { return saidSet[w]; }).length >= Math.max(2, Math.ceil(tw.length * 0.75))) return true;
+      var saidW = function (w) { return !!saidSet[w] || !!(opts.ignore && opts.ignore[w] && titleAdj(d.name, w)); };
+      if (tw.length && tw.filter(saidW).length >= Math.max(2, Math.ceil(tw.length * 0.75))) return true;
       // ...or one whole part of it said word for word, if that's no everyday phrase: Mythbusters' titles list their
       // myths ("Explosive Decompression, Frog Giggin', Rear Axle"), and "as we test the myth of explosive decompression"
       // names that episode even where the list has no description.
@@ -1032,7 +1061,7 @@
       });
       // ...or two of its unusual words ("hic", "boom" for Dora's "Hic-Boom-Ohhh"): only everyday words of a title, said in
       // passing, need the description's backing.
-      return part || tw.filter(function (w) { return saidSet[w] && !heardCommon[w]; }).length >= 2;
+      return part || tw.filter(function (w) { return saidW(w) && !heardCommon[w]; }).length >= 2;
     };
     var titleHeard = !!(best && heardTitle(best.d));
     // A clear winner: well ahead of the next (a little less far ahead will do when the evidence is strong, or when its
@@ -1107,7 +1136,7 @@
   // Opening credits ("Story by Jon Colton Barry", "Storyboards by …", "Created by …") are read on the frames around a
   // title card. Their words aren't part of any title, and "Story" or "Written" in them made titles like "Bee Story"
   // seem read: from the credit's first word to the end of its line is left out. (OCR slips: "Storvbsards By".)
-  var CREDIT_LINE = /\b(?:stor[a-z]*|writ[a-z]*|direct[a-z]*|creat[a-z]*|develop[a-z]*|produc[a-z]*|teleplay|music|animat[a-z]*|supervis[a-z]*|executive|starring|voices?)\b[^\n]{0,30}?\bb[yv]\b[^\n]*/gi;
+  var CREDIT_LINE = /\b(?:s[tr][o0er]r[a-z]*|brery|writ[a-z]*|direct[a-z]*|creat[a-z]*|develop[a-z]*|produc[a-z]*|teleplay|music|animat[a-z]*|supervis[a-z]*|executive|starring|voices?)\b[^\n]{0,30}?\bb[yv]\b[^\n]*/gi;
   function dropCredits(x) { return String(x || '').replace(CREDIT_LINE, ' '); }
   // What one video read on screen besides its titles (credits that slip past the above, a logo, the channel's mark):
   // the words of its readings that aren't in the titles found in it, each once. Those read like this in many of a
@@ -1119,11 +1148,11 @@
     (readings || []).forEach(function (x) { cardWords(x).forEach(function (w) { if (w.length >= 4 && w.length <= 20 && /^[a-z]+$/.test(w) && !CARD_STOP[w] && !theirs[w]) out[w] = 1; }); });
     return Object.keys(out);
   }
-  // A title that starts with the show's name ("Phineas and Ferb Get Busted!"): the words after it. The show's name
-  // is on its logo and on many of its titles, so only the rest tells them apart. null when it doesn't.
+  // A title that starts with the show's name ("Phineas and Ferb Get Busted!", "Phineas and Ferb's Quantum Boogaloo"):
+  // the words after it. The show's name is on its logo and on many of its titles, so only the rest tells them apart.
   function afterShowName(name, show) {
     var sw = cardWords(show), nw = cardWords(name);
-    if (!sw.length || nw.length <= sw.length || sw.some(function (w, i) { return nw[i] !== w; })) return null;
+    if (!sw.length || nw.length <= sw.length || sw.some(function (w, i) { return nw[i] !== w && !(i === sw.length - 1 && nw[i] === w + 's'); })) return null;
     var rest = nw.slice(sw.length).join(' ');
     return squash(rest).length >= 5 ? rest : null;
   }
@@ -1204,15 +1233,43 @@
   // Only a reading that mixes them inside a word (a real number, "20,000", stays as it is), and only short numbers.
   var DIGIT_LETTER = { 0: 'o', 1: 'l', 5: 's', 6: 'g', 8: 'b' };
   function letterized(x) {
-    if (!/[a-z][0-9]|[0-9][a-z]/i.test(x)) return null;
-    var y = String(x).replace(/[A-Za-z0-9]+/g, function (tok) {
-      return /[A-Za-z]/.test(tok) || tok.length <= 4 ? tok.replace(/[01568]/g, function (d) { return DIGIT_LETTER[d]; }) : tok;
-    });
-    return y !== x ? y : null;
+    var s = String(x || '');
+    var y = s.replace(/(^|\s)\(([A-Za-z]{2,})/g, '$1C$2');
+    if (/[a-z][0-9]|[0-9][a-z]/i.test(y)) {
+      y = y.replace(/[A-Za-z0-9]+/g, function (tok) {
+        return /[A-Za-z]/.test(tok) || tok.length <= 4 ? tok.replace(/[01568]/g, function (d) { return DIGIT_LETTER[d]; }) : tok;
+      });
+    }
+    return y !== s ? y : null;
   }
   function matchCardTextNow(texts, entries, near, show, nt) {
-    var all = (Array.isArray(texts) ? texts : [texts]).map(dropCredits);
+    var raw = Array.isArray(texts) ? texts : [texts];
+    // If multiple readings of this frame contain an opening credit line ("Story By Jim Bernstein & Jon Colton Barry"),
+    // collect the crew words from those credit lines so garbled readings of the same credit line in other variants
+    // (where "Story By" itself was misread) don't turn a writer's surname ("Barry" -> "porry"/"perey") into a title.
+    var creditHits = 0, creditBag = [];
+    raw.forEach(function (x) {
+      var ms = String(x || '').match(CREDIT_LINE);
+      if (ms) {
+        creditHits++;
+        ms.forEach(function (m) {
+          var names = m.replace(/^.*?\bb[yv]\b/i, '');
+          cardWords(names).forEach(function (w) { if (w.length >= 4 && !CARD_STOP[w] && creditBag.indexOf(w) < 0) creditBag.push(w); });
+        });
+      }
+    });
+    var all = raw.map(dropCredits);
     all = all.concat(all.map(letterized).filter(Boolean));
+    if (creditHits >= 2 && creditBag.length) {
+      // Strip readings that are mostly the same garbled credit names (even when "By" was misread).
+      var frameNt = nt ? Object.assign({}, nt) : {};
+      all.forEach(function (x) {
+        cardWords(x).forEach(function (w) {
+          if (w.length >= 4 && creditBag.some(function (cw) { return Math.abs(cw.length - w.length) <= 1 && editDist(cw, w, 1) <= 1; })) frameNt[w] = 1;
+        });
+      });
+      nt = frameNt;
+    }
     // A title card reads as a few words. A busy picture reads as a long jumble, and the more
     // jumble there is, the easier it is for a title to "appear" by chance. So long readings only
     // count for long words read exactly; the looser comparisons use the short readings.
@@ -1265,7 +1322,7 @@
         // score counts as before. Anywhere else the words themselves have to show up.
         var nearOne = near && near.indexOf(e) >= 0;
         var seenWords = [];
-        var ws = wordScore(name, tokens, blob, perReading, seenWords);
+        var ws = wordScore(name, tokens, blob, perReading, seenWords, clean);
         // Two weaker signs together: some words show up, and the whole title is close letter for
         // letter ("MeR mid WAN BaRanclEboy TV" ≈ "Mermaid Man and Barnacle Boy IV").
         var best = Math.max(sub >= 0.8 || nearOne || (ws > 0 && sub >= 0.7) ? sub : 0, ws);
@@ -1310,7 +1367,7 @@
     // A short title with none of its words read, its letters scattered through a longer smudge ("pd i to ps TY A rs" is
     // 0.67 like "Flop Starz"; "& 4 rg Jig A; ESLER we NL" is 0.64 like "Got Game?"), is chance: the likeness has to be
     // clearer. (A short rough reading that's little more than the title, "P a kto" for "Plankton!", is another matter.)
-    if (!top.ws && top.scattered && judged.length < 10) need = Math.max(need, 0.7);
+    if (!top.ws && top.scattered && judged.length <= 12) need = Math.max(need, 0.7);
     // ...and one found only by running the end of one word into the next ("amine) Wigs" holds "newigs", one letter from
     // "New Digs") is chance too: a short title has to be there nearly letter for letter, starting where a word starts.
     if (!top.ws && top.scattered && judged.length < 10 && !startsAWord(top.judged || top.entry.name, top.clean)) return null;
@@ -1335,6 +1392,11 @@
     // are also on screen all the time (the Krusty Krab's sign). A rough reading has to show the word that tells this
     // title apart: "THE KRYST;- RAB" (the sign) looks like "The Krusty Plate" letter for letter, but has no "Plate".
     if (top.score < CLEAR_READ && !rarestRead(top, entries)) return null;
+    // Reading only everyday words ("HAPPY BIRTHDAY" on a banner) isn't enough for a longer title that has a
+    // distinctive word still unread ("Happy Birthday, Isabella").
+    if (top.ws && top.score < CLEAR_READ && top.words.length && top.words.every(function (w) { return !!CARD_EVERYDAY[w]; })) {
+      if (cardWords(top.judged || top.entry.name).some(function (w) { return !CARD_STOP[w] && !CARD_EVERYDAY[w]; })) return null;
+    }
     // A title of only short words ("Pat No Pay") turns up by chance inside a jumble ("… [ pan Pay 4 row …" on Patchy the
     // Pirate's opening): it counts only read in a short reading that's little more than the title, every word in it.
     if (!shortTitleRead(top)) return null;
@@ -1517,12 +1579,20 @@
       var longer = (list || []).filter(function (x) { return x !== e && x.number != null && normEp(x.name).indexOf(n) >= 0 && isSpecialFitting(x, file.minutes, list); });
       return longer.length === 1 ? { season: longer[0].season, entries: [longer[0]], contiguous: true, coverage: m.coverage } : m;
     };
-    // The video's own length settles "one cartoon or a half-hour" for this file.
+    // The video's own length settles "one cartoon or a half-hour" for this file — unless this season is already
+    // numbered by episode and this single episode number itself is a full-length special fitting the video's length
+    // ("S03E05 Phineas' Birthday Clip-O-Rama!", 22 min, listed at 30 min in a segment-numbered season).
     var hour = false;
     if (ctx.segmented && file.minutes) {
-      ctx.mode = file.minutes <= 15 ? 'segments' : 'halfhours';
-      hour = file.minutes > 36;
-      ctx.sure = true;
+      var segEp = ctx.mode === 'segments' && ctx.sure && parsed.episode && !parsed.episodeEnd && !parsed.numberFromTitle
+        ? seasonEntries(list, season).filter(function (e) { return e.number === parsed.episode; })[0] : null;
+      var segMins = segEp && segEp.runtime ? (segEp.runtime % 15 === 0 ? segEp.runtime * 0.75 : segEp.runtime) : 0;
+      var segFits = !!(segEp && segEp.runtime >= 18 && (Math.abs(segEp.runtime - file.minutes) <= Math.max(2, segEp.runtime * 0.1) || Math.abs(segMins - file.minutes) <= Math.max(2, segMins * 0.15)));
+      if (!segFits) {
+        ctx.mode = file.minutes <= 15 ? 'segments' : 'halfhours';
+        hour = file.minutes > 36;
+        ctx.sure = true;
+      }
     }
     // ...but a name that plainly counts cartoons says how this one is numbered: a run like "S01E04E05" in a video
     // too short for two half-hours, or "S01E04 Bubblestand" when E04 is Bubblestand and the 4th half-hour isn't.
@@ -1779,6 +1849,11 @@
         // One cartoon's card, and the video twice its length (S06E01: "House Fancy" read, "Krabby Road" not, a scene change
         // further in taken for another cartoon starting): never one sure episode.
         if (found.length === 1 && !parsed.halves && !parsed.episodeEnd) { var more2 = roomForMore(); if (more2) return more2; }
+        // Even when the file's name already says it holds two cartoons (S03E25-E26), reading only one 11-minute card in a
+        // 22-minute video must ask (so Deep Scan or the user can supply the missing cartoon) rather than drop half the file.
+        if (found.length === 1 && ratio >= 1.6 && (parsed.halves || parsed.episodeEnd)) {
+          return out(found, cardHow, false, 'Shelf read only one title card (' + found[0].name + '), but the video is long enough for ' + Math.max(2, Math.round(ratio)) + ' episodes. Use Inspect… to add the other one.');
+        }
         if (together) return out(found, cardHow, true);
         var apart = out([found[0]], cardHow, false, 'The title cards show episodes that aren’t next to each other (' + found.map(function (e) { return 'S' + pad2(e.season) + 'E' + pad2(e.number) + ' ' + e.name; }).join(', ') + '). Plex can only name a file as a run of episodes in a row, so split it into one file per cartoon below.');
         // Each one's card read clearly (not just heard; nearly letter for letter, or two of its words read and well ahead of
