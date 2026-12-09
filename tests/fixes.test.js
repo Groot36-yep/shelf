@@ -97,6 +97,30 @@ ok(code(later) === 'S7E4 ?' && /not the first/.test(later.note), 'only a later c
   eq(skip && skip.entries.map((e) => e.number), [13, 16], '…not one another video holds');
   ok(!skip.sure && /no other video here holds/.test(skip.note), '…and says so (' + (skip && skip.note) + ')');
 }
+// Half of a long special (S06E24, 23 minutes, the card "Truth or Square", 52): that special alone, not what the theme
+// song or a scene later on sounded like.
+{
+  const list = [[5, 34, '20,000 Patties Under the Sea', 11], [6, 24, 'Krusty Krushers', 11], [7, 9, 'Truth or Square', 52], [7, 10, 'Pineapple Invasion', 11]]
+    .map(([season, number, name, runtime]) => ({ season, number, name, runtime, aired: '2009-01-' + (number + 10) }));
+  const half = { minutes: 23.35, parts: 2, cards: [{ part: 0, t: 47.3, texts: ['TRUTH SQULRE'] }, { part: 1, t: 657, texts: [], heard: { key: '5x34', name: '20,000 Patties Under the Sea', score: 3, margin: 2 } }] };
+  const r = P.resolveEpisode(P.parseFilename('SpongeBob SquarePants S06E24.mkv'), list, { file: half });
+  eq(r && (r.entries || [r]).map((e) => e.season + 'x' + e.number), ['7x9'], 'half of a long special: that special alone');
+}
+// A jumble on a frame after a fade, nothing in it beginning like the title, is no rough reading of a short title near the
+// file's number ("1% rE wr Pgs" was 0.64 like "New Digs", and the search for Fungus Among Us's card stopped there).
+{
+  const s5 = [[5, 5, 'Friend or Foe', 22], [5, 7, 'New Digs', 11], [5, 8, 'Krabs a la Mode', 11], [5, 27, 'Fungus Among Us', 11]]
+    .map(([season, number, name, runtime]) => ({ season, number, name, runtime }));
+  eq(P.matchCardText(['1% rE wr Pgs'], s5, s5, 'SpongeBob SquarePants', s5), null, 'a jumble isn’t a rough "New Digs"');
+  // (…nor when another reading of the same frame happens to hold a word beginning with "n".)
+  eq(P.matchCardText(['NIE a 0555 \\S >” bes of', 'ee pg ad Bi w ATX', '1% rE wr Pgs', '- is <M re ka i A) of oi 20¢ oN 3 BS EAN) «8 sot ND% oN'], s5, s5, 'SpongeBob SquarePants', s5), null, 'nor among other readings');
+  // (…while one word as long as a title, its first letter misread, still is that title: "CARNORM" is Earworm's card.)
+  const s7 = [[7, 41, 'The Abrasive Side', 11], [7, 42, 'Earworm', 11], [7, 43, 'Hide and Seek', 11]].map(([season, number, name, runtime]) => ({ season, number, name, runtime }));
+  const ear = P.matchCardText(['CARNORM', 'if) OR', '\\ iis', 'il |i 3'], s7, s7, 'SpongeBob SquarePants', s7);
+  eq(ear && ear.entry.name, 'Earworm', 'one misread word is still the title');
+  const m = P.matchCardText(['NeW DgS'], s5, s5, 'SpongeBob SquarePants', s5);
+  eq(m && m.entry.name, 'New Digs', '…a rough reading that starts right still is');
+}
 // A half-hour file named S01E09 that really holds E6 and E7: the second card read only roughly ("P a kto") still
 // counts, as it did while reading the video (it's the cartoon right after the one read clearly).
 {

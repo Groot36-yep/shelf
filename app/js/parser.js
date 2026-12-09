@@ -1251,7 +1251,7 @@
         if (t.length < 4) return;
         // Letters in a row, spaces ignored: only trusted when it's a near-perfect fit (long garbage can
         // otherwise look like a long title), else the word-by-word score decides.
-        var sub = 0, subIn = 0;
+        var sub = 0, subIn = 0, subFrom = null;
         // A one-word title only counts letter-for-letter in a short reading that's little more than the title
         // ("porters, + old" holds "sold" only by running two words together).
         var oneWord = cardWords(name).filter(function (w) { return !CARD_STOP[w] || CARD_SHORT[w]; }).length === 1;
@@ -1259,7 +1259,7 @@
           var d = fuzzyFind(t, x);
           var sc = 1 - d / t.length;
           if (t.length <= 5 && d > 0) sc = 0; // short titles ("Suds", "Texas") must be exact
-          if (sc > sub) { sub = sc; subIn = x.length; }
+          if (sc > sub) { sub = sc; subIn = x.length; subFrom = x; }
         });
         // Titles near where this file should be are a small, likely pool: there the letters-in-a-row
         // score counts as before. Anywhere else the words themselves have to show up.
@@ -1277,7 +1277,7 @@
           if (!others.some(function (w) { return !!wordHit(w, tokens, blob); })) best = 0;
         }
         // (subIn: how long the reading was that the title's letters were found in, for the check below.)
-        if (!top1 || best > top1.score) top1 = { entry: e, score: best, ws: ws, scattered: subIn > t.length * 1.25, tokens: tokens, words: seenWords, s: s, blob: blob, clean: clean, judged: name };
+        if (!top1 || best > top1.score) top1 = { entry: e, score: best, ws: ws, scattered: subIn > t.length * 1.25, tokens: tokens, words: seenWords, s: s, blob: blob, clean: clean, judged: name, from: subFrom };
       });
       if (top1) scored.push(top1);
     });
@@ -1314,6 +1314,17 @@
     // ...and one found only by running the end of one word into the next ("amine) Wigs" holds "newigs", one letter from
     // "New Digs") is chance too: a short title has to be there nearly letter for letter, starting where a word starts.
     if (!top.ws && top.scattered && judged.length < 10 && !startsAWord(top.judged || top.entry.name, top.clean)) return null;
+    // ...and a short title none of whose words were read, read only roughly, needs a word read that begins as it does: a
+    // rough reading still starts right ("P a kto" for "Plankton!"), a jumble seldom does ("1% rE wr Pgs" is 0.64 like
+    // "New Digs", a frame after a fade on Fungus Among Us's card).
+    // (The reading its letters were found in: another reading of the frame with a word that happens to begin so doesn't count.
+    // One word read as long as the title and mostly like it is a reading of it, first letter wrong or not: "CARNORM" is
+    // Earworm's card.)
+    var fromIt = (top.clean || []).filter(function (x) { return top.from && squash(x) === top.from; });
+    var oneWordOf = fromIt.some(function (x) { return cardWords(x).length === 1 && Math.abs(squash(x).length - judged.length) <= 1; }) && top.score >= 0.7;
+    if (!top.ws && !oneWordOf && judged.length < 10 && top.score < CLEAR_READ && !(fromIt.length ? fromIt : top.clean || []).some(function (x) {
+      return cardWords(letterized(x) || x).concat(cardWords(x)).some(function (w) { return w.charAt(0) === judged.charAt(0); });
+    })) return null;
     // ...and a title made of only a few different letters, repeated ("Choo Choo": c, h, o), all the more: those
     // turn up in any jumble ("oo… Coup… hg oot" is 0.63 like it). Without one of its words read, it has to be
     // close letter for letter.
@@ -1656,6 +1667,14 @@
         var b = best[k];
         if (b.entry !== namedSpecial && !/^m/.test(k) && (b.heard || b.score < CLEAR_READ || !isSpecialFitting(b.entry, file.minutes, list))) delete best[k];
       });
+      // A card read clearly for an episode far longer than the video (S06E24, 23 minutes, "Truth or Square", 52): the video
+      // is a piece of that special, cut in two, and nothing else is in it. What was heard later on ("20,000 Patties Under
+      // the Sea") or read roughly is the special's own story.
+      var mOf = function (e) { return e.runtime % 15 === 0 ? e.runtime * 0.75 : e.runtime; };
+      var pieceOf = file.minutes ? Object.keys(best).map(function (k) { return best[k]; }).filter(function (b) {
+        return !b.heard && b.score >= CLEAR_READ && b.entry.runtime && mOf(b.entry) >= file.minutes * 1.6;
+      })[0] : null;
+      if (pieceOf) Object.keys(best).forEach(function (k) { if (!/^m/.test(k) && best[k].entry !== pieceOf.entry) delete best[k]; });
       // A card in the first few minutes is the first cartoon's, whichever part of the search found it: a special's comes
       // after a long opening (Party Pooper Pants' at 2:56, after Patchy the Pirate), found by a later look.
       if (best[0] == null) {

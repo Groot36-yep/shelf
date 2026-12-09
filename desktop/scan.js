@@ -393,7 +393,8 @@ function preview(W, h, r, g, b) {
 // (each reader keeps its own copy of the OCR engine, roughly 100-150 MB): a busy 8 GB laptop gets fewer
 // readers instead of being pushed into swapping.
 const OCR_READER_MB = 160;
-const OCR_READERS = Number(process.env.SHELF_OCR_READERS) || Math.max(1, Math.min(6, (os.cpus() || []).length - 2 || 1,
+// (At most 10: a likely frame is 40-odd readings at once, and a 12-thread processor read one in 1.2 s with 6, less with 10.)
+const OCR_READERS = Number(process.env.SHELF_OCR_READERS) || Math.max(1, Math.min(10, (os.cpus() || []).length - 2 || 1,
   Math.floor((os.freemem() / 1048576 - 1024) / OCR_READER_MB)));
 let readers = [];      // [{ worker: Promise, psm, busy }]
 const waiting = [];    // callers waiting for a free reader
@@ -440,20 +441,28 @@ function giveBack(r) {
 async function stopOcr() {
   clearTimeout(idleTimer); idleTimer = null;
   const old = readers; readers = [];
+  // Readings still waiting for a reader are turned away (none starts a new reader after this).
+  waiting.splice(0).forEach((next) => next(null));
   for (const r of old) { try { (await r.worker).terminate(); } catch (e) { /* ignore */ } }
 }
 async function stopReader(r) {
+  const was = readers.includes(r);
   readers = readers.filter((x) => x !== r);
   try { (await r.worker).terminate(); } catch (e) { /* ignore */ }
+  if (!was) return; // all of them were stopped meanwhile: no new one
   const next = waiting.shift();
   if (next) takeReader().then(next);
 }
 
 // psm '11' looks for words anywhere (most title cards); '6' reads the picture as one block of text,
 // which suits big lettering that fills the screen.
-async function readText(png, psm) {
+// job (optional): { off }, set once its readings aren't needed any more: one still waiting for a reader then isn't read.
+async function readText(png, psm, job) {
   psm = psm || '11';
+  if (job && job.off) return '';
   const r = await takeReader();
+  if (!r) throw new Error('The text reader was stopped');
+  if (job && job.off) { giveBack(r); return ''; }
   let timer;
   try {
     const w = await r.worker;
@@ -470,7 +479,7 @@ async function readText(png, psm) {
   }
 }
 // Several pictures read side by side; the texts come back in the same order.
-function readMany(pngs, psm) { return Promise.all(pngs.map((img) => readText(img, psm))); }
+function readMany(pngs, psm, job) { return Promise.all(pngs.map((img) => readText(img, psm, job))); }
 
 // Leftovers from a scan that was interrupted (e.g. the computer shut down): remove them.
 async function cleanStale() {
@@ -562,7 +571,14 @@ function prepareStills(file, secs, maxParts) {
  * this show's cards in its other videos; opts.quick: false to skip the quick look (see below).
  * Returns { texts: [{ part, t, texts }], frames, parts, quickTried, quickHits }.
  */
+// Frames still being taken from the video when the scan ends (made ahead, or a likely frame's later looks, no longer
+// needed) are waited for: until then the video tool has the file open, and Rename Now straight after could fail.
 async function scanFile(file, secs, opts) {
+  const live = new Set();
+  try { return await scanFileNow(file, secs, opts, live); } finally { await Promise.allSettled([...live]); }
+}
+async function scanFileNow(file, secs, opts, live) {
+  const taking = (p) => { live.add(p); p.then(() => live.delete(p), () => live.delete(p)); return p; };
   opts = opts || {};
   await cleanStale();
   const texts = [];
@@ -593,18 +609,51 @@ async function scanFile(file, secs, opts) {
   // all the versions read side by side). → the match, or null.
   // (A frame that can't be read — a moment the video tool can't seek to, say — is passed over: one bad frame never
   // costs the whole video what was already read in it.)
+  // The next frame to be read is taken from the video (and its versions made) while this one is being read: that is mostly
+  // the video tool and this process, reading mostly the text readers, so the two overlap. (A frame made ahead and then not
+  // read, its part's card found first, is let go.)
+  // Its first versions are read ahead too: most frames get only the four quick ones, which left most of the text readers
+  // idle. (Judged only when its turn comes, in the same order as ever, so the answer is the same.)
+  const ahead = new Map(); // "t|full" → { imgs: the frame's versions, being made; reads: their readings; job }
+  const dropAhead = () => { for (const a of ahead.values()) a.job.off = true; ahead.clear(); };
+  const variantsAt = (t, full) => {
+    const k = t + '|' + !!full, a = ahead.get(k);
+    if (a) { ahead.delete(k); return a; }
+    return { imgs: taking(frameVariants(file, t, full)), reads: null };
+  };
+  const makeAhead = (run, full) => {
+    if (!run || run.t == null) return;
+    const k = run.t + '|' + !!full;
+    if (ahead.has(k)) return;
+    dropAhead(); // (only the very next one)
+    const job = { off: false }, imgs = taking(frameVariants(file, run.t, full));
+    const reads = imgs.then((x) => readMany(x, '11', job));
+    imgs.catch(() => {}); reads.catch(() => {});
+    ahead.set(k, { imgs, reads, job });
+  };
   const readFrame = (run, i, likely, strict) => (run ? readFrameNow(run, i, likely, strict) : Promise.resolve(null)).catch(() => null);
   const readFrameNow = async (run, i, likely, strict) => {
     frames++;
     const read = [];
-    const imgs = await frameVariants(file, run.t, likely);
+    const pre = variantsAt(run.t, likely), imgs = await pre.imgs;
     if (opts.onPeek && imgs.preview) opts.onPeek({ part: i, t: run.t, image: imgs.preview });
     let hit = null;
     const after = []; // what the versions read side by side with the one that matched read (only to confirm it)
+    // A likely frame's later looks (its lettering as one block, the frame at full size, the end of the still moment) are
+    // made and read straight away, alongside the first: waiting for each in turn left most of the text readers idle, and
+    // a frame with no card took three times as long. They're still judged one after another, in the same order, so the
+    // answer is the same; only a frame whose card the first look reads wastes a few readings.
+    // (Those not read yet when the first look finds the card are let go.)
+    const soon = (p) => { p.catch(() => {}); return p; }, job = { off: false };
+    const later = likely ? {
+      block: imgs.lettering ? soon(readMany([imgs.lettering], '6', job)) : null,
+      wide: soon(taking(frameVariants(file, run.t, false, 960)).then((x) => readMany(x, '11', job))),
+      end: run.secs >= 1.5 ? soon(taking(frameVariants(file, run.start + run.secs - 0.4, true)).then((x) => readMany(x, '11', job))) : null
+    } : {};
     // All versions are read side by side, then judged in order, so the answer is the same as
     // reading them one at a time (a few extra readings at most).
     const tryImgs = async (list, psm) => {
-      const got = await readMany(list, psm);
+      const got = Array.isArray(list) ? await readMany(list, psm) : await list;
       for (let j = 0; j < got.length; j++) {
         const text = got[j];
         if (text.replace(/[^A-Za-z]/g, '').length >= 3) read.push(text.slice(0, 300));
@@ -615,13 +664,14 @@ async function scanFile(file, secs, opts) {
         }
       }
     };
-    await tryImgs(imgs);
+    await tryImgs(pre.reads || imgs);
     // The cleaned lettering read as one block of text too: reading for scattered words splits big ones apart.
-    if (!hit && likely && imgs.lettering) await tryImgs([imgs.lettering], '6');
+    if (!hit && likely && later.block) await tryImgs(later.block);
     // Small lettering: the likeliest frames also get a look at full size.
-    if (!hit && likely) await tryImgs(await frameVariants(file, run.t, false, 960));
+    if (!hit && likely) await tryImgs(later.wide);
     // Cards often fade in: near the end of the still moment the lettering is at its clearest.
-    if (!hit && likely && run.secs >= 1.5) await tryImgs(await frameVariants(file, run.start + run.secs - 0.4, true));
+    if (!hit && likely && later.end) await tryImgs(later.end);
+    job.off = true;
     // A cartoon's opening credits come straight after its title card, and a card can be on screen for two seconds over a
     // moving picture: "The Donut of Shame", lightning flashing behind it, is no still moment and has no fade before it,
     // so nothing else looks there. Credits read here (SpongeBob's run 10 seconds, three screens): step back a second at a
@@ -676,10 +726,12 @@ async function scanFile(file, secs, opts) {
     const ts = [];
     for (let t = Math.max(1, at - 45); t <= Math.min((secs || 1e9) - 2, at + 20); t += 1) ts.push(t);
     ts.sort((a, b) => Math.abs(a - (at - 8)) - Math.abs(b - (at - 8)));
-    for (const t of ts) {
+    for (const [q, t] of ts.entries()) {
       if (opts.cancelled && opts.cancelled()) return null;
       const quick = { t, start: t, secs: 0, probe: true, onlyHit: true, minScore: 0.75 };
-      let hit = await readFrame(quick, i, false, true);
+      const reading = readFrame(quick, i, false, true);
+      makeAhead({ t: ts[q + 1] }, false); // (the next frame, read meanwhile)
+      let hit = await reading;
       // Words on screen, but no title read from them: read it again every way (at full size too).
       if (!hit && (quick.read || []).some((x) => (x.match(/[A-Za-z]{3,}/g) || []).length >= 2)) {
         hit = await readFrame({ t, start: t, secs: 0, probe: true, onlyHit: true, minScore: 0.75 }, i, true, true);
@@ -742,12 +794,16 @@ async function scanFile(file, secs, opts) {
       // (The other places come right after it, and count beyond the three.)
       const at = looks.findIndex((l) => l.t === seenAt);
       if (alsoAt.length) looks.splice(at + 1, 0, ...alsoAt.map((t) => ({ t, start: t, secs: 0 })));
-      for (const look of looks.filter((l, j) => !looks.slice(0, j).some((o) => Math.abs(o.t - l.t) < 1)).slice(0, 3 + alsoAt.length)) {
+      const quickLooks = looks.filter((l, j) => !looks.slice(0, j).some((o) => Math.abs(o.t - l.t) < 1)).slice(0, 3 + alsoAt.length);
+      for (const [q, look] of quickLooks.entries()) {
         if (opts.cancelled && opts.cancelled()) break;
         report(i, 0.1);
         quickTried++;
         const run = { t: look.t, start: look.start, secs: look.secs, probe: true, rightAfterBlack: true };
-        const hit = await readFrame(run, i, true, look.secs ? 0 : 2);
+        // (This one taken first, then the next one made ahead: making one lets go of any other made before.)
+        const reading = readFrame(run, i, true, look.secs ? 0 : 2);
+        makeAhead(quickLooks[q + 1], true);
+        const hit = await reading;
         if (hit) { found = true; foundHit = hit; quickHits++; break; }
         // (Read just as the usual search reads it, which so needn't again; but a title read there and not confirmed
         // is judged again the usual way.)
@@ -807,7 +863,8 @@ async function scanFile(file, secs, opts) {
       // Phineas and Ferb and SpongeBob, 56 were among the first 6 read and one was the 18th, while a part whose card
       // can't be read went on through 36-51 (most of the time a folder took). Deep Scan still looks everywhere.
       let stillsRead = 0, budget = opts.cardAt != null || opts.cardAfterBlack != null || afterQuiet.length ? 20 : Infinity;
-      for (const run of tryRuns) {
+      const skip = (run) => !run || (run.probe && tried.some((t) => Math.abs(t - run.t) < 0.5));
+      for (const [q, run] of tryRuns.entries()) {
         if (opts.cancelled && opts.cancelled()) break;
         if (budget <= 0) break;
         report(i, 0.2 + 0.8 * (k++ / tryRuns.length));
@@ -816,9 +873,12 @@ async function scanFile(file, secs, opts) {
         // (A look a moment after a fade the quick look already took isn't taken again. Still moments are read again:
         // the usual search reads one's last frame too, where a card fading in is clearest, and the quick look's
         // thumbnails of only 12 seconds can end a still moment elsewhere; "Out of Toon" was missed that way.)
-        if (!run || (run.probe && tried.some((t) => Math.abs(t - run.t) < 0.5))) continue;
+        if (skip(run)) continue;
         budget--;
-        const hit = await readFrame(run, i, (!run.probe && ++stillsRead <= 4) || run.rightAfterBlack);
+        const likelyNow = (!run.probe && ++stillsRead <= 4) || run.rightAfterBlack;
+        const reading = readFrame(run, i, likelyNow);
+        if (budget > 0) { const next = tryRuns.slice(q + 1).find((r) => !skip(r)); if (next) makeAhead(next, (!next.probe && stillsRead < 4) || !!next.rightAfterBlack); }
+        const hit = await reading;
         if (hit) { found = true; foundHit = hit; break; } // found this cartoon's card
       }
     }
@@ -867,14 +927,20 @@ async function scanFile(file, secs, opts) {
           if (opts.onProgress) opts.onProgress(Math.min(1, (i + 0.2 + 0.8 * Math.min(1, n / (cands.length * 2))) / wins.length));
           const read = [];
           let hit = null, hitTexts = null;
-          for (const width of [480, 400, 360, 640, 960]) {
+          // Every size and way of reading is made and read at once (one after another left most of the text readers idle),
+          // then judged in the same order as before, so the answer is the same. (Those not read yet once a title is
+          // confirmed are let go.)
+          const job = { off: false }, sizes = [480, 400, 360, 640, 960];
+          const made = sizes.map((width) => { const p = frameVariants(file, tt, width === 480 || width === 400, width); p.catch(() => {}); return p; });
+          const readsOf = made.map((p) => ['11', '6'].map((psm) => { const r = p.then((imgs) => readMany(imgs, psm, job)); r.catch(() => {}); return r; }));
+          for (const [wi, width] of sizes.entries()) {
             // Every version of the picture at the two sizes that read best; the quick ones at the rest.
-            const imgs = await frameVariants(file, tt, width === 480 || width === 400, width);
+            const imgs = await made[wi];
             if (opts.onPeek && imgs.preview && width === 480) opts.onPeek({ part: i, t: tt, image: imgs.preview, deep: true });
-            for (const psm of ['11', '6']) {
+            for (const pi of [0, 1]) {
               const before = read.length;
-              if (opts.cancelled && opts.cancelled()) break deep;
-              for (const text of await readMany(imgs, psm)) {
+              if (opts.cancelled && opts.cancelled()) { job.off = true; break deep; }
+              for (const text of await readsOf[wi][pi]) {
                 if (text.replace(/[^A-Za-z]/g, '').length >= 3) read.push(text.slice(0, 300));
                 // Each size and way of reading is judged on its own readings (pooling everything a
                 // deep scan reads would make chance matches likely).
@@ -891,6 +957,7 @@ async function scanFile(file, secs, opts) {
             }
             if (hit) break;
           }
+          job.off = true;
           // Only the readings that made the match are kept (see above).
           if (hit) texts.push({ part: i, t: Math.round(tt * 10) / 10, start: Math.round(run.start * 10) / 10, secs: run.secs, texts: hitTexts, deep: true });
           if (hit) { found = true; foundHit = hit; cardHits.push({ t: tt, hit }); if (opts.onFound) opts.onFound({ part: i, t: tt, hit }); break deep; }
@@ -956,6 +1023,7 @@ async function scanFile(file, secs, opts) {
     }
     parts += extra;
   }
+  dropAhead(); // (a frame read ahead that wasn't needed)
   report(wins.length, 0);
   return { texts, frames, parts, quickTried, quickHits };
 }

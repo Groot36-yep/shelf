@@ -2379,6 +2379,10 @@
           // its title, a card or your pick, else the name's. ("S00E01 - Christmas Who" is S02E09: its card, read as well
           // as any, was held to season 0's bar before.)
           season: i.episode && i.episode.season != null && /^(title|card|heard|manual|split)$/.test(i.episode.how || '') ? i.episode.season : i.parsed.season != null ? i.parsed.season : null };
+        // The episode the file's name gives by its title (one only): when it's a special as long as the video, only the
+        // video's start is looked at for its card (see main.js).
+        var byName = i.episode && i.episode.how === 'title' && !(i.episode.entries && i.episode.entries.length > 1) ? i.episode : null;
+        if (byName && byName.season != null && byName.number != null) job.named = byName.season + 'x' + byName.number;
         if (i.fullPath) job.path = i.fullPath; else job.remote = i.remote;
         return job;
       }), { deep: !!deepNext, followUp: !!opt.followUp });
