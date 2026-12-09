@@ -17,7 +17,7 @@ function create(o) {
   const cli = () => path.join(o.whisperDir, process.platform === 'win32' ? 'whisper-cli.exe' : 'whisper-cli');
   const model = () => path.join(o.whisperDir, 'ggml-base.en-q5_1.bin');
   const ready = () => fs.existsSync(cli()) && fs.existsSync(model());
-  const threads = o.threads || Math.max(2, Math.min(8, os.cpus().length - 2));
+  const threads = o.threads || Math.max(2, Math.min(10, os.cpus().length - 2));
   let running = new Set();
 
   function run(cmd, args, timeoutMs) {

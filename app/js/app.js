@@ -2299,7 +2299,20 @@
   function needsCloserLook(v) {
     if (!v.fullPath || !canLook(v) || v.manualEp || v.confirmed || v.split || v.status === 'done') return false;
     var how = v.episode ? v.episode.how : '';
-    if (how === 'card' || how === 'heard' || how === 'title' || how === 'date' || how === 'manual') return !v.episode.sure && needsReview(v) && how !== 'title';
+    if (how === 'title' || how === 'date' || how === 'manual') return false;
+    if (how === 'heard') {
+      if (v.episode.sure || !needsReview(v)) return false;
+      var hs = v.episode.entries || [];
+      if (hs.length && (!v.cardParts || hs.length >= v.cardParts)) return false;
+      return true;
+    }
+    if (how === 'card') {
+      if (v.episode.sure || !needsReview(v)) return false;
+      var es = v.episode.entries || [];
+      // Every part already has a card read (only asking due to season mismatch or non-adjacent episodes to split).
+      if (es.length && es.every(function (e) { return e.card != null; }) && (v.episode.needsSplit || !v.cardParts || es.length >= v.cardParts || v.episode.season !== v.parsed.season)) return false;
+      return true;
+    }
     return true;
   }
   function readCardsOf(files, deepNext, opt) {
@@ -2334,7 +2347,7 @@
         var r = p.result || {};
         if (r.secs) it.minutes = r.secs / 60;
         if (r.texts) { it.cards = r.texts; it.cardParts = r.parts; read++; }
-        if (r.texts) it.loudStart = r.loudStart || null;
+        if (r.texts && r.loudStart !== undefined) it.loudStart = r.loudStart || null;
         // The show's usual words on screen, as learned so far (the latest know the most): all its videos' readings are
         // judged again without them, so a credit read as a title earlier in this scan doesn't come back.
         if (Array.isArray(r.notTitle) && current(it)) notTitles[showIdKey(current(it))] = r.notTitle.filter(function (w) { return typeof w === 'string'; }).slice(0, 200);

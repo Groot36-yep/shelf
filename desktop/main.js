@@ -849,10 +849,12 @@ if (gotLock) app.whenReady().then(() => {
       // Words said in most of this show's episodes so far (its opening, its hosts' names) don't tell them apart.
       const ignore = {};
       if (seen && seen.listened >= 3) for (const [w, n] of seen.words) if (n >= seen.listened * 0.5) ignore[w] = 1;
-      for (let k = 0; k < 3 && !cardCancel; k++) {
-        const at = from + k * 120;
+      const chunks = [[0, 60], [60, 60], [120, 120], [240, 120]];
+      for (const [off, dur] of chunks) {
+        if (cardCancel) break;
+        const at = from + off;
         if (limit && at >= limit - 30) break;
-        const h0 = await listener().listen(src, at, 120);
+        const h0 = await listener().listen(src, at, dur);
         const kept = skipBefore != null ? (h0.lines || []).filter((l) => l.t >= skipBefore) : null;
         const h = kept ? { text: kept.map((l) => l.text).join(' '), lines: kept } : h0;
         heard = { text: (heard.text + ' ' + h.text).trim(), lines: heard.lines.concat(h.lines) };
@@ -872,11 +874,17 @@ if (gotLock) app.whenReady().then(() => {
     function prepareAhead(f) {
       if (!f || onServer.has(f) || ahead.has(f) || deep) return;
       const sn = seenFor(showFor.get(f));
-      if (sn && sn.quickAll) return;
       const mins = (runtimesFor.get(f) || []).filter((m) => m > 0).sort((a, b) => a - b), usual = mins.length ? mins[mins.length >> 1] : 0;
       const p = probe.duration(f).then((secs) => {
         const n = partsFor(f, secs, usual);
-        return { secs, n, stills: scan.prepareStills(f, secs, n) };
+        // Pre-warm silent gaps (cached by scan.js) and loudstart for every local video; only pre-decode full
+        // thumbnails when this show's last video needed them.
+        const wins = scan.windowsFor(secs, n);
+        const wantQuiet = !(sn && sn.cards >= 3 && !sn.afterQuiet.length);
+        if (wantQuiet) wins.forEach((w) => scan.quietGaps(f, w.from, w.len).catch(() => {}));
+        const loud = require('./loudstart').measure(f, secs).catch(() => null);
+        const needStills = sn && sn.files >= 1 && sn.cards > 0 && !sn.quickAll;
+        return { secs, n, loud, stills: needStills ? scan.prepareStills(f, secs, n) : null };
       });
       p.catch(() => {});
       ahead.set(f, p);
@@ -925,7 +933,8 @@ if (gotLock) app.whenReady().then(() => {
         const foundParts = new Set(), foundSeasons = new Set(), foundNames = [];
         const notTitle = usualOnScreen(seen);
         // Two videos of this show in, no title card read, but listening worked: just listen.
-        const skipCards = canListen && !deep && seen.files >= 2 && seen.cards === 0 && seen.heard > 0;
+        // (Also skip OCR during an automatic Deep Scan follow-up for such a show; manual Deep Scan still tries.)
+        const skipCards = canListen && (!deep || followUp) && seen.files >= 2 && seen.cards === 0 && seen.heard > 0;
         try {
           // How many episodes the video holds, by the show's usual episode length (one: only its start has a title
           // card). 0 when the list gives no lengths: then by the video's length alone.
@@ -934,13 +943,12 @@ if (gotLock) app.whenReady().then(() => {
           const realSeason = new Map(entries.map((e, n) => [e, +String(fk[n] || '').split('x')[0]]));
           const notShort = (e) => !P.tooShortFor({ runtime: e.runtime, season: realSeason.get(e) }, secs / 60, sn0);
           const cardList = entries.filter(notShort), cardNear = near.filter(notShort), cardIn = inSeason && inSeason.filter(notShort);
-          // A loud start (see below), measured meanwhile: it only takes the sound, about a second and a half that otherwise
-          // came after everything else. (Videos on this computer.)
-          const loud = src ? Promise.resolve(null) : require('./loudstart').measure(f, secs).catch(() => null);
+          // A loud start (see below), measured meanwhile during the normal pass (Deep Scan keeps the normal pass's result).
+          const loud = src || deep ? Promise.resolve(undefined) : (made && made.loud) || require('./loudstart').measure(f, secs).catch(() => null);
           // The next video's still moments, found meanwhile (unless this show is only listened to now).
           if (!skipCards && !(seen.files >= 1 && seen.cards === 0 && seen.heard > 0)) prepareAhead(files[i + 1]);
           const r = skipCards ? { texts: [], parts: 0 } : await scan.scanFile(src ? src.url : f, secs, {
-            deep, maxParts: nParts, stills: made && made.n === nParts ? made.stills : null,
+            deep, followUp: !!followUp, maxParts: nParts, stills: made && made.n === nParts ? made.stills : null,
             // Where the first title card was in this show's other videos (the middle of the last few).
             cardAt: usualAt(seen.firstCard, 2), cardAtAlso: scan.usualMoments(seen.firstCard, 2).slice(1),
             // How long after a fade to black, and after a silence (and how long that was), this show's cards were.
@@ -1023,7 +1031,7 @@ if (gotLock) app.whenReady().then(() => {
           out[f] = { secs, parts, texts: r.texts, notTitle: usualOnScreen(seen) };
           // A loud start (the Nickelodeon logo before a SpongeBob episode): where it is and how much to turn it down,
           // for Rename Now. (Videos on this computer; about a second each.)
-          if (!src && !cardCancel) out[f].loudStart = await loud;
+          if (!src && !deep && !cardCancel) out[f].loudStart = await loud;
         } catch (e) {
           out[f] = { secs, error: String(e.message || e).slice(0, 200) };
         } finally {
