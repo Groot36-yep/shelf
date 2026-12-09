@@ -26,6 +26,7 @@ function makeNode(tag, id) {
     title: '',
     open: false,
     scrollTop: 0,
+    parentNode: { appendChild() {} },
     children: [],
     dataset: {},
     style: { setProperty() {}, removeProperty() {} },
@@ -39,6 +40,7 @@ function makeNode(tag, id) {
     getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
     removeAttribute(k) { attrs.delete(k); },
     appendChild(c) { if (c) node.children.push(c); return c; },
+    prepend(...xs) { node.children.unshift(...xs.filter(Boolean)); },
     replaceChildren(...xs) { node.children = xs.filter(Boolean); },
     addEventListener(ev, fn) { if (!listeners.has(ev)) listeners.set(ev, new Set()); listeners.get(ev).add(fn); },
     removeEventListener(ev, fn) { if (listeners.has(ev)) listeners.get(ev).delete(fn); },
@@ -75,6 +77,7 @@ function makeSandbox(nativeOverrides) {
     activeElement: null,
     getElementById: getEl,
     createElement: (tag) => makeNode(tag),
+    createDocumentFragment: () => makeNode('fragment'),
     createTextNode: (t) => ({ nodeType: 3, textContent: String(t) }),
     querySelector: () => makeNode('div'),
     querySelectorAll: () => [],
@@ -301,6 +304,31 @@ function makeSandbox(nativeOverrides) {
     assert.strictEqual(scanCalls, 2, 'recutui releases running lock after recutFix completes');
   }
 
-  console.log('3 renderer fix checks passed');
+  // 4. transfer.js: stops after falling back to server.home instead of recursing infinitely when home fails to list.
+  {
+    const listCalls = [];
+    const { sandbox, getEl } = makeSandbox({
+      xferStart: () => Promise.resolve({
+        host: 'plex.local',
+        server: { start: '/mnt/media', home: '/home/me', places: [] },
+        pc: { start: 'C:\\Videos', places: [] },
+        queue: { jobs: [] }
+      }),
+      xferListServer: (where) => {
+        listCalls.push(where);
+        if (listCalls.length > 5) throw new Error('infinite recursion detected');
+        return Promise.reject(new Error('[FOLDER] Permission denied'));
+      },
+      xferListPC: () => Promise.resolve({ path: 'C:\\Videos', parent: 'C:\\', entries: [] })
+    });
+    sandbox.Shelf = { busy: () => ({ set() {}, done() {} }), toast() {} };
+    vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'app', 'js', 'transfer.js'), 'utf8'), sandbox);
+    await sandbox.ShelfFiles.open();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.deepStrictEqual(listCalls, ['/mnt/media', '/home/me'], 'falls back to home once and stops on failure');
+    assert.strictEqual(sandbox.ShelfFiles._panes.server.error, 'Permission denied', 'records error on server pane instead of looping');
+  }
+
+  console.log('4 renderer fix checks passed');
   process.exit(0);
 })().catch((e) => { console.error('FAIL', e); process.exit(1); });
