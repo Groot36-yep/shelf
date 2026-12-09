@@ -214,7 +214,7 @@ async function writePiece(file, start, end, dest) {
     return checkLength(dest, end - start);
   }
   const want = start > 0.05 ? 1 : 0; // which segment is this piece
-  const pattern = dest + '.part%d.' + ext;
+  const pattern = dest.replace(/%/g, '%%') + '.part%d.' + ext;
   const made = (k) => dest + '.part' + k + '.' + ext;
   // (-copyts: the cut times are the video's own. Without it ffmpeg first shifts a video that starts at 0.058 s to 0, a
   // keyframe at 28.128 comes before the cut asked for at 28.108, and the cut slips to the next keyframe, 2.5 s on.)
@@ -279,7 +279,7 @@ async function writePieces(input, secs, pieces, dir, ext) {
     '-c', 'copy', '-map_metadata', '0', '-map_chapters', '-1',
     '-f', 'segment', '-segment_format', fmt, '-reset_timestamps', '1']);
   if (times.length) args.push('-segment_times', times.map((t) => Math.max(0, t - 0.02).toFixed(3)).join(','));
-  args.push(path.join(dir, 'part%d.' + ext));
+  args.push(path.join(dir.replace(/%/g, '%%'), 'part%d.' + ext));
   await ffmpeg(args, 3600000);
   const out = [];
   for (const p of pieces) {
