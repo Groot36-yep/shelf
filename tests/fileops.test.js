@@ -146,6 +146,36 @@ function ok(c, m) { if (c) pass++; else { fail++; console.log('FAIL', m); } }
     fs.rmSync(root, { recursive: true, force: true });
   }
 
+  // If moving a locked file creates a hard link and then unlink(from) fails (EBUSY on Windows),
+  // moveNoOverwrite removes the new link and surfaces the real error instead of reporting EEXIST.
+  {
+    const fsp = fs.promises;
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shelf-lock-'));
+    const lib = path.join(root, 'Plex'); fs.mkdirSync(lib);
+    const src = path.join(root, 'Locked.mkv');
+    fs.writeFileSync(src, 'LOCKED');
+    const dest = path.join(lib, 'Movies', 'Locked (2020)', 'Locked (2020).mkv');
+    const origUnlink = fsp.unlink;
+    fsp.unlink = async (p, ...rest) => {
+      if (path.resolve(String(p)) === path.resolve(src)) {
+        const err = new Error('resource busy or locked'); err.code = 'EBUSY'; throw err;
+      }
+      return origUnlink.call(fsp, p, ...rest);
+    };
+    try {
+      const { results } = await F.run(
+        [{ source: src, folder: ['Movies', 'Locked (2020)'], file: 'Locked (2020).mkv' }],
+        { library: lib, mode: 'move', allowed: new Set([path.resolve(src)]), journalPath: path.join(root, 'j.json') }
+      );
+      ok(!results[0].ok && /busy|locked/i.test(results[0].error || ''), 'locked move: reports EBUSY instead of already exists (' + JSON.stringify(results[0]) + ')');
+      ok(!fs.existsSync(dest), 'locked move: cleans up the orphaned hard link at destination');
+      ok(fs.existsSync(src) && fs.readFileSync(src, 'utf8') === 'LOCKED', 'locked move: original stays intact');
+    } finally {
+      fsp.unlink = origUnlink;
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }
+
   console.log(`${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
 })();

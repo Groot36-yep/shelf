@@ -156,11 +156,17 @@ async function checkInsideReal(dir, realLibrary) {
 
 /** Move without ever overwriting. Same drive: instant. Other drive: copy, check, then remove. */
 async function moveNoOverwrite(from, to) {
+  let linked = false;
   try {
     await fsp.link(from, to); // atomic: fails if `to` exists
+    linked = true;
     await fsp.unlink(from);
     return;
   } catch (e) {
+    if (linked) {
+      await fsp.unlink(to).catch(() => {});
+      throw e;
+    }
     if (e.code === 'EEXIST') throw e;
     // Links not supported here (e.g. FAT/exFAT drives, some network shares): fall through.
   }
