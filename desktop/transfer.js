@@ -396,11 +396,11 @@ function setup(ctx, api) {
     await s.p((cb) => s.sftp.rename(a, b, cb)).catch((e) => { throw S.friendly(e, host()); });
     return b;
   }));
-  // Never: the top of the disk, folders right under it (/home, /mnt…), your home folder, or a Plex library folder itself.
+  // Never: the top of the disk, folders right under it (/home, /mnt…), your home folder, a Plex library folder, or any folder holding them.
   function protectedRemote(p) {
     const c = cfg() || {};
     const keep = [c.home, c.movies, c.tv, c.music].concat(...(c.libraries || []).map((l) => l.folders || [])).map(S.cleanRoot).filter(Boolean);
-    return p.split('/').filter(Boolean).length < 2 || keep.includes(p);
+    return p.split('/').filter(Boolean).length < 2 || keep.some((k) => p === k || k.startsWith(p + '/'));
   }
   handle('shelf:xferDelete', async (paths) => {
     const list = (Array.isArray(paths) ? paths : []).slice(0, 1000).map(S.cleanRoot).filter(Boolean);
