@@ -176,6 +176,56 @@ function ok(c, m) { if (c) pass++; else { fail++; console.log('FAIL', m); } }
     }
   }
 
+  // sameFileOtherCase never treats synthetic zero inodes (ino === 0n on some FUSE/SMB mounts) as equal.
+  {
+    const fsp = fs.promises;
+    const origStat = fsp.stat;
+    fsp.stat = async () => ({ ino: 0n, dev: 1n });
+    try {
+      ok(!(await F.sameFileOtherCase('/mnt/share/movie.mkv', '/mnt/share/Movie.mkv')), 'sameInode: synthetic 0n inode is never treated as the same file');
+    } finally {
+      fsp.stat = origStat;
+    }
+  }
+
+  // Partial undo failure (e.g. a file temporarily locked) retains only the failed entry in the journal so Undo can be retried.
+  {
+    const fsp = fs.promises;
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shelf-undo-keep-'));
+    const lib = path.join(root, 'Plex'); fs.mkdirSync(lib);
+    const a = path.join(root, 'A.mkv'), b = path.join(root, 'B.mkv');
+    fs.writeFileSync(a, 'AAA'); fs.writeFileSync(b, 'BBB');
+    const journal = path.join(root, 'j.json');
+    const { results } = await F.run([
+      { source: a, folder: ['Movies', 'A (2020)'], file: 'A (2020).mkv' },
+      { source: b, folder: ['Movies', 'B (2020)'], file: 'B (2020).mkv' }
+    ], { library: lib, mode: 'move', allowed: new Set([path.resolve(a), path.resolve(b)]), journalPath: journal });
+    ok(results.every((r) => r.ok), 'partial undo setup: both moved');
+    const toA = results[0].to;
+    const origUnlink = fsp.unlink;
+    let blockA = true;
+    fsp.unlink = async (p, ...rest) => {
+      if (blockA && path.resolve(String(p)) === path.resolve(toA)) {
+        const err = new Error('busy'); err.code = 'EBUSY'; throw err;
+      }
+      return origUnlink.call(fsp, p, ...rest);
+    };
+    try {
+      const u1 = await F.undo(journal);
+      ok(u1.undone === 1 && u1.kept === 1, 'partial undo: undone 1, kept 1 (' + JSON.stringify(u1) + ')');
+      ok(fs.existsSync(b) && !fs.existsSync(a) && fs.existsSync(toA), 'partial undo: B restored, locked A stayed at destination');
+      const left = await F.readJournal(journal);
+      ok(left && left.done.length === 1 && path.resolve(left.done[0].to) === path.resolve(toA), 'partial undo: journal retains only the un-undone record');
+      blockA = false;
+      const u2 = await F.undo(journal);
+      ok(u2.undone === 1 && u2.kept === 0 && fs.existsSync(a) && !fs.existsSync(toA), 'partial undo retry: A restored once lock clears');
+      ok(!fs.existsSync(journal), 'partial undo retry: journal removed once everything is undone');
+    } finally {
+      fsp.unlink = origUnlink;
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }
+
   console.log(`${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
 })();

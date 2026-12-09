@@ -137,7 +137,7 @@ async function renameCase(from, to) {
 }
 async function sameInode(a, b) {
   const [x, y] = await Promise.all([fsp.stat(a, { bigint: true }).catch(() => null), fsp.stat(b, { bigint: true }).catch(() => null)]);
-  return !!(x && y && x.ino === y.ino && x.dev === y.dev);
+  return !!(x && y && x.ino !== 0n && x.ino === y.ino && x.dev === y.dev);
 }
 
 /**
@@ -484,6 +484,7 @@ async function undo(journalPath) {
   let undone = 0, kept = 0;
   const inTrash = []; // originals of songs made smaller (Move): in the Recycle Bin
   const restored = [];
+  const remaining = []; // records whose undo failed transiently (e.g. locked file): kept so Undo can be retried
   for (const rec of j.done.slice().reverse()) {
     const { from, to } = rec;
     try {
@@ -514,7 +515,7 @@ async function undo(journalPath) {
         const old = Object.assign({}, rec.oldTags);
         if (old.cover && old.cover.ref) old.cover = { mime: old.cover.mime, data: await fsp.readFile(path.join(journalPath + '.covers', String(old.cover.ref).replace(/[^0-9a-f]/g, ''))).catch(() => null) };
         if (old.cover && !old.cover.data) delete old.cover; // (its picture went missing: leave the cover as it is)
-        await tags.writeTo(to, to, old).catch(() => {});
+        await tags.writeTo(to, to, old);
       }
       if (rec.split) {
         // A piece Shelf cut: remove it only if it's still exactly what Shelf wrote. The original was never touched.
@@ -536,17 +537,21 @@ async function undo(journalPath) {
           undone++;
         } else kept++;
       } else {
-        const [a, b] = await Promise.all([fsp.stat(from), fsp.stat(to)]);
+        const [a, b] = await Promise.all([fsp.stat(from, { bigint: true }), fsp.stat(to, { bigint: true })]);
         const same = j.mode === 'link'
-          ? a.ino === b.ino && a.dev === b.dev
-          : a.size === b.size && Math.abs(a.mtimeMs - b.mtimeMs) < 2000;
+          ? a.ino !== 0n && a.ino === b.ino && a.dev === b.dev
+          : a.size === b.size && Math.abs(Number(a.mtimeMs - b.mtimeMs)) < 2000;
         if (same) { await fsp.unlink(to); undone++; } else kept++;
       }
       await removeEmptyDirs(path.dirname(to), j.library);
-    } catch (e) { kept++; }
+    } catch (e) { kept++; remaining.push(rec); }
   }
-  await fsp.unlink(journalPath).catch(() => {});
-  await fsp.rm(journalPath + '.covers', { recursive: true, force: true }).catch(() => {});
+  if (remaining.length) {
+    await writeJournal(journalPath, Object.assign({}, j, { done: remaining.reverse() }));
+  } else {
+    await fsp.unlink(journalPath).catch(() => {});
+    await fsp.rm(journalPath + '.covers', { recursive: true, force: true }).catch(() => {});
+  }
   return { undone, kept, restored, inTrash };
 }
 
