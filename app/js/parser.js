@@ -1832,7 +1832,7 @@
   }
 
 
-  var WIN_RESERVED = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\..*)?$/i;
+  var WIN_RESERVED = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])\s*(\..*)?$/i;
 
   // Make a string safe to use as ONE file or folder name on macOS, Windows and Linux.
   // Titles come from online databases, so treat them as untrusted.
@@ -1848,7 +1848,7 @@
       .trim();
     if (out.length > 150) out = out.slice(0, 150).replace(/[. ]+$/, '');
     if (!out) out = 'Unknown';
-    if (WIN_RESERVED.test(out)) out = out + '_';
+    if (WIN_RESERVED.test(out)) out = '_' + out;
     return out;
   }
 

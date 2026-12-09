@@ -316,6 +316,14 @@ check('episode + subtitle name', () => {
   const n = P.plexName(p, { type: 'episode', show: 'Bonanza', showYear: 1959, season: 1, episode: 1, episodeTitle: 'A Rose for Lotta' }, {});
   assert.deepStrictEqual(n, { folder: ['TV Shows', 'Bonanza', 'Season 01'], file: 'Bonanza - S01E01 - A Rose for Lotta.en.srt' });
 });
+check('safeName neutralizes Windows reserved device names including dotted and space-padded stems', () => {
+  assert.strictEqual(P.safeName('CON'), '_CON');
+  assert.strictEqual(P.safeName('CON.en'), '_CON.en');
+  assert.strictEqual(P.safeName('CON .en'), '_CON .en');
+  assert.strictEqual(P.safeName('NUL.1'), '_NUL.1');
+  assert.strictEqual(P.safeName('COM¹.txt'), '_COM¹.txt');
+  assert.strictEqual(P.safeName('Control'), 'Control');
+});
 
 console.log(`${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
