@@ -19,6 +19,7 @@ const posix = path.posix;
 const os = require('os');
 const crypto = require('crypto');
 const S = require('./server');
+const fileops = require('./fileops');
 
 const MAX_FILES = 50000;
 const MAX_LIST = 20000;
@@ -33,13 +34,17 @@ function cleanName(n) {
   if (!n || n === '.' || n === '..' || n.length > 240 || /[\/\\\0\n\r]/.test(n)) return '';
   return n;
 }
+/** A single entry name from an SFTP directory listing: never empty, ".", "..", or containing "/" or NUL. */
+function safeRemoteEntry(n) {
+  return typeof n === 'string' && n.length > 0 && n !== '.' && n !== '..' && !/[\/\0]/.test(n);
+}
 /** A name from the server, made safe to save on Windows (characters Windows refuses become "_"). */
-const RESERVED = /^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$/i;
+const RESERVED = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])\s*(\..*)?$/i;
 function winSafe(n) {
-  let s = String(n).replace(/[<>:"|?*\\\x00-\x1f]/g, '_').replace(/[. ]+$/, '');
-  if (!s) s = '_';
+  let s = String(n).replace(/[<>:"|?*\/\\\x00-\x1f]/g, '_').slice(0, 239).replace(/[. ]+$/, '');
+  if (!s || s === '.' || s === '..') s = '_';
   if (RESERVED.test(s)) s = '_' + s;
-  return s.slice(0, 240);
+  return s;
 }
 /** "Name (2).mkv" — the next free name for Keep Both. taken(name) says whether a name is in use. */
 function keepBothName(name, taken, isDir) {
@@ -87,7 +92,7 @@ async function listRemote(s, dir) {
   const out = [];
   await eachLimit(raw.slice(0, MAX_LIST), 8, async (e) => {
     const name = e.filename;
-    if (name === '.' || name === '..' || name.startsWith('.')) return;
+    if (!safeRemoteEntry(name) || name.startsWith('.')) return;
     let a = e.attrs, link = false;
     if (a.isSymbolicLink()) { link = true; a = await s.stat(posix.join(dir, name)).catch(() => null); if (!a) return; }
     const isDir = a.isDirectory();
@@ -245,7 +250,7 @@ async function removeRemote(s, paths, onStep, friendly) {
     if (!st) return;
     if (st.isDirectory() && depth < 60) {
       const kids = await s.p((cb) => s.sftp.readdir(p, cb));
-      await eachLimit(kids.filter((k) => k.filename !== '.' && k.filename !== '..'), 8, async (k) => {
+      await eachLimit(kids.filter((k) => safeRemoteEntry(k.filename)), 8, async (k) => {
         const kp = posix.join(p, k.filename);
         if (k.attrs.isDirectory() && !k.attrs.isSymbolicLink()) await walk(kp, top, depth + 1);
         else items.push({ path: kp, top, dir: false, depth: depth + 1 });
@@ -485,6 +490,7 @@ function setup(ctx, api) {
           const parts = f.rel ? f.rel.split('/') : [];
           const segs = direction === 'down' ? parts.map(winSafe) : parts;
           f.dst = f.rel ? join(destDir, j.top, ...segs) : join(destDir, j.top);
+          if (direction === 'down' && !fileops.inside(destDir, f.dst)) { f.blocked = 'That file name isn’t safe to save on this PC.'; continue; }
           const dir = direction === 'down' ? path.dirname(f.dst) : posix.dirname(f.dst);
           const base = direction === 'down' ? path.basename(f.dst) : posix.basename(f.dst);
           const e = j.blocked ? null : (await existing(dir)).get(lowerKey(base));
@@ -509,7 +515,7 @@ function setup(ctx, api) {
   });
   async function listRemoteAll(s, dir) {
     const raw = await s.p((cb) => s.sftp.readdir(dir, cb));
-    return raw.filter((e) => e.filename !== '.' && e.filename !== '..').map((e) => ({ name: e.filename, dir: e.attrs.isDirectory(), size: Number(e.attrs.size) || 0, mtime: Number(e.attrs.mtime) || 0 }));
+    return raw.filter((e) => safeRemoteEntry(e.filename)).map((e) => ({ name: e.filename, dir: e.attrs.isDirectory(), size: Number(e.attrs.size) || 0, mtime: Number(e.attrs.mtime) || 0 }));
   }
   async function listLocalAll(dir) {
     const names = await fsp.readdir(dir, { withFileTypes: true });
@@ -636,7 +642,10 @@ function setup(ctx, api) {
         const segs = (r) => (job.direction === 'down' ? r.split('/').map(winSafe) : r.split('/'));
         const all = [join(job.to, job.top)].concat(job.dirs.map((r) => join(job.to, job.top, ...segs(r))));
         for (const d of all) {
-          if (job.direction === 'down') await fsp.mkdir(d, { recursive: true });
+          if (job.direction === 'down') {
+            if (!fileops.inside(job.to, d)) throw problem('NAME', 'That folder name isn’t safe to save on this PC.');
+            await fsp.mkdir(d, { recursive: true });
+          }
           else await s.mkdirp(d);
         }
       });
@@ -788,4 +797,4 @@ function setup(ctx, api) {
   };
 }
 
-module.exports = { setup, cleanName, winSafe, keepBothName, sameFile, commonParent, pull, removeRemote, systemFolder };
+module.exports = { setup, cleanName, winSafe, safeRemoteEntry, listRemote, keepBothName, sameFile, commonParent, pull, removeRemote, systemFolder };

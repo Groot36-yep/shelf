@@ -141,6 +141,7 @@ class Session {
     const out = [];
     let links = 0;
     for (const e of list) {
+      if (!e.filename || e.filename === '.' || e.filename === '..' || /[\/\0]/.test(e.filename)) continue;
       let a = e.attrs, link = false;
       if (a.isSymbolicLink()) {
         if (++links > 2000) continue;
