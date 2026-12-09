@@ -9,6 +9,31 @@ Where things stand, and what's left to do. Newest first.
   SpongeBob flagged), but made-up test pictures still fool it (big crisp cells read as blocks and overlays). To do:
   make those checks hold up on any picture, then the window test.
 
+## Done (2.14.0)
+- **Read Title Cards is more than twice as fast**: 310 test videos took 2 h 16 min, down from 5 h 9 min (56% less
+  time). The text readers no longer sit idle: a likely frame's other looks (its lettering as one block, the frame at full size, the end of the still moment) are read alongside the
+  first, the next frame is taken from the video (and read) while this one is, the deep look's five sizes are read at
+  once, and a video's loud start is measured while it's scanned. Up to 10 text readers on a big processor (was 6).
+  Listening is quicker too (no slow retries on unclear speech). A special as long as the video, named in its file,
+  only has its start looked at (one card, there), not searched end to end for cartoons that aren't in it.
+- **Closer to right, and never confidently wrong.** Over 310 test videos (SpongeBob, Phineas and Ferb, Dora,
+  MythBusters, Over the Garden Wall) 302 are now named right, up from 296, and none confidently wrong: the other 8 are asked about.
+  - A door sign or other text naming a character ("SQUIDWARD'S") no longer passes for a title whose telling word
+    wasn't read ("Squidward in Clarinetland"); a jumble after a fade ("1% rE wr Pgs") no longer passes for a short
+    title near the file's number ("New Digs"), so the search for the real card goes on (Fungus Among Us).
+  - Half of a long special ("Truth or Square" in two files) is that special, not the cartoons heard in it.
+  - The scan looks everywhere this show's first card has been, plus the usual spot, with looks either side (cards
+    that zoom in have no still moment).
+  - One card read in a video twice that episode's length is asked about, never one sure episode; cartoons that fill
+    only part of a long video aren't treated as settled; the guess for an unread second cartoon skips episodes other
+    videos in the folder hold.
+  - Listening skips the show's opening (the theme song) and favours the season the file's name gives, beside the
+    seasons the folder's other videos were heard in: rough hearings of another season no longer drown out a title
+    heard clearly (S06E20 "Toy Store of Doom"), and a plane story from season 13 no longer drowns out season 1's
+    (MythBusters).
+- **Split two-episode files too** (Settings → TV, off by default): neighbouring episodes in one file get a file
+  each, when every card was read clearly.
+
 ## Done (2.13.0)
 - **Fix Episodes Cut Too Early…** (⚙ menu): episodes Shelf split before this version could have the end of one playing
   at the start of the next. It checks every episode Shelf split (from its history: where each later one's title card

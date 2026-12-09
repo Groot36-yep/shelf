@@ -36,6 +36,7 @@
     audioLang: load('audioLang', 'eng'), audioRule: load('audioRule', 'first'), soundOn: load('soundOn', true),
     quietStarts: load('quietStarts', true), musicShrink: load('musicShrink', false), musicShrinkFormat: load('musicShrinkFormat', 'vorbis'),
     autoSplit: load('autoSplit', true), // split files whose cartoons' title cards were all read clearly, by itself
+    splitEvery: load('splitEvery', false), // ...and files of neighbouring episodes too (one file per episode)
     autoDeep: load('autoDeep', true),   // after Read Title Cards, deep scan the videos it didn't recognise
     appIcon: load('appIcon', 'auto'), // the app icon's style: auto (matches the look) or one of ICON_STYLES
     tmdbKey: '' // loaded from the encrypted store at start-up
@@ -532,6 +533,16 @@
     }, function (err) { if (resolving[id] === pass) delete resolving[id]; throw err; });
     return pass;
   }
+  // The file's split (made from these cards, every cut at a gap Shelf found) holds exactly these episodes, in this order.
+  function splitMatches(v, es) {
+    var ps = v.split && v.split.found ? v.split.pieces : null;
+    return !!(ps && es && ps.length === es.length && ps.every(function (p, k) { return p.entry && p.entry.season === es[k].season && p.entry.number === es[k].number; }));
+  }
+
+  function heardSig(c) {
+    return c && c.heard && c.heard.key ? c.heard.key + '|' + (c.heard.words || []).slice().sort().join(' ') : '';
+  }
+
   function resolveShowWith(c, id, list) {
     var mine = items.filter(function (i) {
       var cc = current(i);
@@ -539,13 +550,21 @@
     });
     var bySeason = {};
     mine.forEach(function (i) { var sn = i.parsed.season != null ? i.parsed.season : 1; (bySeason[sn] = bySeason[sn] || []).push(i); });
+    // The same words heard as the same episode in two or more files are the show's own song or catchphrase, not that
+    // episode ("Who lives in a pineapple under the sea?" heard as "20,000 Patties Under the Sea" in three season 5 files).
+    var heardIn = {};
+    mine.forEach(function (i) {
+      var seen = {};
+      (i.cards || []).forEach(function (c) { var k = heardSig(c); if (k && !seen[k]) { seen[k] = 1; heardIn[k] = (heardIn[k] || 0) + 1; } });
+    });
+    var ownSong = function (c) { var k = heardSig(c); return !!(k && heardIn[k] >= 2); };
     Object.keys(bySeason).forEach(function (sn) {
       var group = bySeason[sn];
       var det = P.detectNumbering(group.map(function (i) { return i.parsed; }), list, +sn);
       var chosen = numbering[id];
       var ctx = chosen ? { mode: chosen, sure: true, segmented: det.segmented } : det;
       var fileCtxOf = function (i, extra) {
-        var allCards = (i.cards || []).concat(markCards(i));
+        var allCards = (i.cards || []).filter(function (c) { return !ownSong(c); }).concat(markCards(i));
         return Object.assign({}, ctx, extra || {}, { show: c.title, notTitle: notTitleOf(c), file: { minutes: i.minutes || null, cards: allCards.length ? allCards : null, parts: i.cardParts || null } });
       };
       // This season's file names numbered another way than the list (a release's own order): most of the files whose title
@@ -553,21 +572,37 @@
       // asked about (SpongeBob's season 5 files "S05E29E30" held The Inmates of Summer and To Save a Squirrel; with only
       // the first card read, Shelf named the other "The Two Faces of Squidward" from the name, without asking).
       var first = group.map(function (i) { return i.manualEp ? null : P.resolveEpisode(i.parsed, list, fileCtxOf(i)); });
+      // A video with one card read and room for another: Shelf's guess for the other never names an episode whose title card
+      // another video here read (or that you picked for one).
+      var heldBy = {};
+      group.forEach(function (i, gi) {
+        var es = i.manualEp ? (manualResult(i.manualEp) || {}).entries : first[gi] && first[gi].entries;
+        (es || []).forEach(function (e) { if (i.manualEp || e.card != null) heldBy[e.season + 'x' + e.number] = i; });
+      });
+      var heldFor = function (i) { var h = {}; Object.keys(heldBy).forEach(function (k) { if (heldBy[k] !== i) h[k] = 1; }); return h; };
+      first = first.map(function (r, gi) {
+        var i = group[gi];
+        if (!r || !/long enough for \d+ episodes/.test(r.note || '') || !Object.keys(heldFor(i)).length) return r;
+        return P.resolveEpisode(i.parsed, list, fileCtxOf(i, { held: heldFor(i) }));
+      });
       var read = first.filter(function (r) { return r && (r.how === 'card' || r.how === 'heard'); }), off = read.filter(P.nameWasOff).length;
       var namesOff = off >= 3 && off >= read.length * 0.5;
       group.forEach(function (i, gi) {
-        var r = i.manualEp ? manualResult(i.manualEp) : namesOff ? P.resolveEpisode(i.parsed, list, fileCtxOf(i, { namesOff: true })) : first[gi];
+        var r = i.manualEp ? manualResult(i.manualEp) : namesOff ? P.resolveEpisode(i.parsed, list, fileCtxOf(i, { namesOff: true, held: heldFor(i) })) : first[gi];
         var s = i.parsed.season != null ? i.parsed.season : 1, e = i.parsed.episode || 1;
         i.showKeyId = id;
         i.segmented = !!ctx.segmented;
         i.numberMode = i.minutes && ctx.segmented ? (i.minutes <= 15 ? 'segments' : 'halfhours') : ctx.mode;
         i.numberSure = !!(i.minutes && ctx.segmented) || ctx.sure !== false && !!(chosen || det.sure);
         i.episode = r ? { season: r.season, number: r.number, end: r.end, name: r.name, how: r.how, entries: r.entries || null, needsSplit: !!r.needsSplit } : null;
-        i.epNote = r && r.sure ? r.note : '';
-        i.epBlock = !!(r && !r.sure);
+        // Cartoons that aren't next to each other, each title card read clearly, and the file already split at a black,
+        // silent moment before each card: the split settles it, nothing left to ask.
+        var settled = !!(r && r.needsSplit && r.clear && !i.manualEp && splitMatches(i, r.entries));
+        i.epNote = r && (r.sure || settled) ? (settled ? '' : r.note) : '';
+        i.epBlock = !!(r && !r.sure && !settled);
         i.epProblem = !r ? (i.parsed.episode == null && !i.parsed.airdate ? 'The name only says season ' + s + '. Read Title Cards can find out which episodes are in it, or click the file and pick them.'
           : (i.parsed.airdate ? 'No episode aired on ' + i.parsed.airdate : 'Season ' + s + ', episode ' + e + ' isn\'t listed') + ' for ' + c.title + ' on ' + c.source + '.')
-          : !r.sure ? r.note : '';
+          : !r.sure && !settled ? r.note : '';
         applyStatus(i);
         followVideo(i);
         // Get the title cards ready for Check Episodes while nothing else is going on.
@@ -1664,6 +1699,7 @@
       $('optQuality').checked = settings.quality;
       $('optShowIds').checked = settings.showIds;
       $('optAutoSplit').checked = settings.autoSplit !== false;
+      $('optSplitEvery').checked = !!settings.splitEvery;
       $('optAudioLang').value = settings.audioLang; $('optAudioRule').value = settings.audioRule;
       $('optAutoDeep').checked = settings.autoDeep !== false;
       $('optOrder').value = settings.order;
@@ -2120,6 +2156,7 @@
   on('optQuality', 'change', function (e) { settings.quality = e.target.checked; save('quality', settings.quality); render(); });
   on('optShowIds', 'change', function (e) { settings.showIds = e.target.checked; save('showIds', settings.showIds); render(); });
   on('optAutoSplit', 'change', function (e) { settings.autoSplit = e.target.checked; save('autoSplit', settings.autoSplit); });
+  on('optSplitEvery', 'change', function (e) { settings.splitEvery = e.target.checked; save('splitEvery', settings.splitEvery); });
   on('optAudioLang', 'change', function (e) { settings.audioLang = e.target.value; save('audioLang', settings.audioLang); render(); });
   on('optAudioRule', 'change', function (e) { settings.audioRule = e.target.value; save('audioRule', settings.audioRule); render(); });
   on('renameSound', 'change', function (e) { settings.soundOn = e.target.checked; save('soundOn', settings.soundOn); prepareRename(); });
@@ -2342,6 +2379,10 @@
           // its title, a card or your pick, else the name's. ("S00E01 - Christmas Who" is S02E09: its card, read as well
           // as any, was held to season 0's bar before.)
           season: i.episode && i.episode.season != null && /^(title|card|heard|manual|split)$/.test(i.episode.how || '') ? i.episode.season : i.parsed.season != null ? i.parsed.season : null };
+        // The episode the file's name gives by its title (one only): when it's a special as long as the video, only the
+        // video's start is looked at for its card (see main.js).
+        var byName = i.episode && i.episode.how === 'title' && !(i.episode.entries && i.episode.entries.length > 1) ? i.episode : null;
+        if (byName && byName.season != null && byName.number != null) job.named = byName.season + 'x' + byName.number;
         if (i.fullPath) job.path = i.fullPath; else job.remote = i.remote;
         return job;
       }), { deep: !!deepNext, followUp: !!opt.followUp });
@@ -2366,12 +2407,15 @@
   // A file whose cartoons' title cards were all read clearly, but which aren't next to each other in the list (so
   // Plex needs a file each): split straight away, at the black, silent moment before each card. Nothing is cut
   // until Rename Now, and Check All shows each cut to check (and move).
+  // With "Split two-episode files too", the same for a file of neighbouring episodes (S01E01-E02), which Plex could
+  // keep as one file: one file per episode instead.
   // (Videos on this computer only: one on your Plex server would need another OK to read around each gap.)
   function splitClearOnes(files) {
-    if (!settings.autoSplit) return null;
+    if (!settings.autoSplit && !settings.splitEvery) return null;
     var todo = files.filter(function (v) {
       var ep = v.episode, es = ep && ep.entries;
-      return ep && ep.needsSplit && !v.split && !v.manualEp && v.fullPath && es && es.length > 1 && es.every(function (e) { return e.card != null; });
+      if (!(ep && !v.split && !v.manualEp && v.fullPath && es && es.length > 1 && es.every(function (e) { return e.card != null; }))) return false;
+      return ep.needsSplit ? settings.autoSplit !== false : !!settings.splitEvery;
     });
     if (!todo.length) return null;
     var done = 0;
@@ -2379,7 +2423,7 @@
     return todo.reduce(function (p, v) {
       return p.then(function () { return autoSplit(v, v.episode.entries, true).then(function (ok) { if (ok) done++; }, function () {}); });
     }, Promise.resolve()).then(function () {
-      if (done) toast('Split ' + done + (done === 1 ? ' video' : ' videos') + ' into one file per cartoon (their title cards were read clearly). Check All shows each cut.');
+      if (done) toast('Split ' + done + (done === 1 ? ' video' : ' videos') + ' into one file per episode (their title cards were read clearly). Check All shows each cut.');
     });
   }
   on('scanBarStop', 'click', function () { native.cancelCards(); scanBar('Stopping after this video…', 1); });
@@ -3102,6 +3146,8 @@
       v.split = { pieces: parts.map(function (e, k) {
         return { start: k ? cuts[k - 1] : 0, end: k < parts.length - 1 ? cuts[k] : secs, entry: { season: e.season, number: e.number, name: e.name, runtime: e.runtime || null, card: e.card != null ? e.card : null } };
       }) };
+      // (Every cut at a black or silent gap Shelf found, not an even guess.)
+      v.split.found = res.cuts.length === parts.length - 1 && res.cuts.every(Boolean);
       v.manualEp = null;
       var g0 = res.cuts[0];
       if (!quiet) toast('Will split into ' + parts.length + ' files' + (g0 ? ' at ' + fmtClock(g0.at) + (g0.why === 'black + silence' ? ' (a black, silent moment)' : '') : '') + '. Check it any time with Edit Split…');

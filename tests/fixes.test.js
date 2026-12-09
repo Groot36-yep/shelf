@@ -85,6 +85,42 @@ eq(code(P.resolveEpisode(r, sb7, { segmented: true, file: { minutes: 23, parts: 
 const lone = sb7.map((e) => Object.assign({}, e, { aired: '2009-01-0' + e.number }));
 const later = P.resolveEpisode(r, lone, { segmented: true, file: { minutes: 23, parts: 2, cards: [{ part: 0, texts: ['x7 Q# ]'] }, { part: 1, texts: ['STUCK IN THE WRINGER'] }] } });
 ok(code(later) === 'S7E4 ?' && /not the first/.test(later.note), 'only a later cartoon\'s card: checked, not "Ready" (' + (later && later.note) + ')');
+// One card read in a video twice that episode's length: never one sure episode, even when a scene change further in was
+// taken for another cartoon starting (S06E01: "House Fancy" read, "Krabby Road" not). Shelf's guess for the other one
+// skips episodes whose cards other videos in the folder read.
+{
+  const sb6 = [[13, 'House Fancy'], [14, 'No Nose Knows'], [15, 'Patty Caper'], [16, 'Plankton\'s Regular']].map(([number, name]) => ({ season: 6, number, name, runtime: 11, aired: '2008-06-' + number }));
+  const one = { minutes: 23.3, parts: 2, cards: [{ part: 0, t: 86.8, texts: ['House Fancy'] }, { part: 1, t: 700, texts: [], boundary: true }] };
+  const guess = P.resolveEpisode(P.parseFilename('SpongeBob SquarePants S06E01.mkv'), sb6, { file: one });
+  ok(code(guess) === 'S6E13-E14 ?' && /long enough for 2 episodes/.test(guess.note), 'one card, twice as long: asked, with the next one as the guess (' + code(guess) + ')');
+  const skip = P.resolveEpisode(P.parseFilename('SpongeBob SquarePants S06E01.mkv'), sb6, { file: one, held: { '6x14': 1, '6x15': 1 } });
+  eq(skip && skip.entries.map((e) => e.number), [13, 16], '…not one another video holds');
+  ok(!skip.sure && /no other video here holds/.test(skip.note), '…and says so (' + (skip && skip.note) + ')');
+}
+// Half of a long special (S06E24, 23 minutes, the card "Truth or Square", 52): that special alone, not what the theme
+// song or a scene later on sounded like.
+{
+  const list = [[5, 34, '20,000 Patties Under the Sea', 11], [6, 24, 'Krusty Krushers', 11], [7, 9, 'Truth or Square', 52], [7, 10, 'Pineapple Invasion', 11]]
+    .map(([season, number, name, runtime]) => ({ season, number, name, runtime, aired: '2009-01-' + (number + 10) }));
+  const half = { minutes: 23.35, parts: 2, cards: [{ part: 0, t: 47.3, texts: ['TRUTH SQULRE'] }, { part: 1, t: 657, texts: [], heard: { key: '5x34', name: '20,000 Patties Under the Sea', score: 3, margin: 2 } }] };
+  const r = P.resolveEpisode(P.parseFilename('SpongeBob SquarePants S06E24.mkv'), list, { file: half });
+  eq(r && (r.entries || [r]).map((e) => e.season + 'x' + e.number), ['7x9'], 'half of a long special: that special alone');
+}
+// A jumble on a frame after a fade, nothing in it beginning like the title, is no rough reading of a short title near the
+// file's number ("1% rE wr Pgs" was 0.64 like "New Digs", and the search for Fungus Among Us's card stopped there).
+{
+  const s5 = [[5, 5, 'Friend or Foe', 22], [5, 7, 'New Digs', 11], [5, 8, 'Krabs a la Mode', 11], [5, 27, 'Fungus Among Us', 11]]
+    .map(([season, number, name, runtime]) => ({ season, number, name, runtime }));
+  eq(P.matchCardText(['1% rE wr Pgs'], s5, s5, 'SpongeBob SquarePants', s5), null, 'a jumble isn’t a rough "New Digs"');
+  // (…nor when another reading of the same frame happens to hold a word beginning with "n".)
+  eq(P.matchCardText(['NIE a 0555 \\S >” bes of', 'ee pg ad Bi w ATX', '1% rE wr Pgs', '- is <M re ka i A) of oi 20¢ oN 3 BS EAN) «8 sot ND% oN'], s5, s5, 'SpongeBob SquarePants', s5), null, 'nor among other readings');
+  // (…while one word as long as a title, its first letter misread, still is that title: "CARNORM" is Earworm's card.)
+  const s7 = [[7, 41, 'The Abrasive Side', 11], [7, 42, 'Earworm', 11], [7, 43, 'Hide and Seek', 11]].map(([season, number, name, runtime]) => ({ season, number, name, runtime }));
+  const ear = P.matchCardText(['CARNORM', 'if) OR', '\\ iis', 'il |i 3'], s7, s7, 'SpongeBob SquarePants', s7);
+  eq(ear && ear.entry.name, 'Earworm', 'one misread word is still the title');
+  const m = P.matchCardText(['NeW DgS'], s5, s5, 'SpongeBob SquarePants', s5);
+  eq(m && m.entry.name, 'New Digs', '…a rough reading that starts right still is');
+}
 // A half-hour file named S01E09 that really holds E6 and E7: the second card read only roughly ("P a kto") still
 // counts, as it did while reading the video (it's the cartoon right after the one read clearly).
 {
@@ -156,6 +192,14 @@ eq(card(['The Battie of Bikini Bottom']), 'The Battle of Bikini Bottom', '…one
 const sold = [{ season: 10, number: 44, name: 'Sold!' }, { season: 2, number: 11, name: 'Wormy' }];
 eq(P.matchCardText(['porters, + old'], sold, []), null, '"porters, + old" is not "Sold!"');
 eq((P.matchCardText(['SOLD!'], sold, []) || {}).entry, sold[0], '"SOLD!" on its own is');
+// A door sign, "SQUIDWARD'S BATHROOM - DO NOT ENTER - unless you are Squidward" (S06E12), read roughly: Squidward is in
+// many titles, and "Clarinetland" got only the part credit of a few letters in the right order. Not that title.
+const squids = ['Squidward in Clarinetland', 'Squidward\'s Suicide', 'Professor Squidward', 'Giant Squidward', 'Squidward the Unfriendly Ghost', 'Squidward\'s School for Grown-Ups']
+  .map((name, i) => ({ season: 6 + (i % 2), number: 20 + i, name }));
+eq(P.matchCardText(['SOUDWARD\'S D0 Nor ENTER', 'UAE TS So | 4 Loaliie A', '"suum MDS’ D0 NoT INTER', 'HAL AD | SOUIDWRRD\'S i | i ! t A = | A H |'], squids, [], 'SpongeBob SquarePants'), null,
+  'a sign saying "Squidward" isn\'t "Squidward in Clarinetland"');
+eq(((P.matchCardText(['SQUiDWARD in CLaRiNeTLAND'], squids, [], 'SpongeBob SquarePants') || {}).entry || {}).name, 'Squidward in Clarinetland', '…the card itself still is');
+eq(((P.matchCardText(['SQUiDWARD', 'in', 'CLaRiNeTLANb'], squids, [], 'SpongeBob SquarePants') || {}).entry || {}).name, 'Squidward in Clarinetland', '…even with a slip');
 // The show's own logo isn't an episode's title card.
 const spare = [{ season: 4, number: 30, name: 'SpongeBob SpareParts' }, { season: 7, number: 1, name: 'Tentacle-Vision' }];
 eq(P.matchCardText(['nickelodeon', 'SpongeBob SquarePants'], spare, [], 'SpongeBob SquarePants'), null, 'the "SpongeBob SquarePants" logo is not "SpongeBob SpareParts"');

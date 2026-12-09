@@ -720,7 +720,10 @@
       var best = null;
       (list || []).forEach(function (e) {
         if (e.number == null || !e.name) return;
-        var sim = titleSimilarity(fileTitle, e.name);
+        // (And with only the part after a colon, when that's long enough to tell: "Summer Belongs To You" is "Phineas and
+        // Ferb: Summer Belongs to You!".)
+        var ci = e.name.indexOf(': '), after = ci > 0 ? e.name.slice(ci + 2) : '';
+        var sim = Math.max(titleSimilarity(fileTitle, e.name), squash(after).length >= 8 ? titleSimilarity(fileTitle, after) : 0);
         if (sim >= 0.86 && (!best || sim > best.sim || sim === best.sim && e.season === preferSeason)) best = { e: e, len: ftLen, sim: sim };
       });
       if (best) hits.push(best);
@@ -988,6 +991,7 @@
     // How telling a word is: words in many of the show's descriptions (its hosts, "test", "myth") count for
     // next to nothing, however often they're said.
     var floor = 0.35 * Math.log(N + 1);
+    var ss = opts.seasons || [], agreed = ss.length >= 5 && Math.max.apply(null, ss) - Math.min.apply(null, ss) <= 1;
     var idf = function (w) { return Math.max(0, Math.log((N + 1) / ((df[w] || 0) + 0.5)) - floor) * (heardCommon[w] ? 0.35 : 1); };
     var scored = docs.map(function (d) {
       var sc = 0, hits = [], ab = 0;
@@ -1003,31 +1007,39 @@
       sc = sc / Math.max(1, 0.6 + 0.4 * d.len / avg);
       ab = ab / Math.max(1, 0.6 + 0.4 * d.len / avg);
       // The show's other files are in these seasons: this file very likely is too (or next to them).
-      if (opts.seasons && opts.seasons.length) { var f = opts.seasons.some(function (n) { return Math.abs(n - d.e.season) <= 1; }) ? 1.3 : 0.75; sc *= f; ab *= f; }
+      // (All the more when five or more of them agree on a season or two: season 13's "Flights of Fantasy" isn't in a folder
+      // of MythBusters' first season, however much flying the airline-toilet myth has in it.)
+      if (opts.seasons && opts.seasons.length) { var f = opts.seasons.some(function (n) { return Math.abs(n - d.e.season) <= 1; }) ? 1.3 : agreed ? 0.5 : 0.75; sc *= f; ab *= f; }
       return { d: d, score: sc, about: ab, hits: hits.sort(function (a, b) { return b.v - a.v; }) };
     }).sort(function (a, b) { return b.score - a.score; });
     // (opts.explain: the best few with their scores and words, for tuning.)
     if (opts.explain) return scored.slice(0, 4).map(function (x) { return { name: x.d.e.name, season: x.d.e.season, number: x.d.e.number, score: Math.round(x.score * 10) / 10, words: x.hits.slice(0, 8).map(function (h) { return h.w + ':' + h.v.toFixed(1); }) }; });
     var best = scored[0], second = scored[1] || { score: 0 };
-    // A clear winner: well ahead of the next (a little less far ahead will do when the evidence is strong).
-    if (!best || best.score < 4 || best.hits.length < 2 || best.score < second.score * (best.score >= 15 ? 1.4 : 1.6)) return null;
     // Characters say ordinary words that happen to be in a title ("Good evening, ladies and gentlemen" isn't "Ladies and
     // Gentlemen, Meet Max Modem!"; "the best Cirque I've ever been to" isn't "The Best Lazy Day Ever"). So the answer
     // has to rest mostly on what the episode is about (two fifths of the evidence at least), unless most of its title
     // was heard.
-    var tw = best.d.name.filter(function (w, k, a) { return a.indexOf(w) === k; });
-    var titleHeard = tw.length && tw.filter(function (w) { return saidSet[w]; }).length >= Math.max(2, Math.ceil(tw.length * 0.75));
-    // ...or one whole part of it said word for word, if that's no everyday phrase: Mythbusters' titles list their
-    // myths ("Explosive Decompression, Frog Giggin', Rear Axle"), and "as we test the myth of explosive decompression"
-    // names that episode even where the list has no description.
-    if (!titleHeard) titleHeard = String(best.d.e.name).split(/[,;:&!?()]+|\s[-–]\s/).some(function (part) {
-      var pw = heardWords(part);
-      if (pw.length < 2 || pw.some(function (w) { return heardCommon[w]; })) return false;
-      return (at[pw[0]] || []).some(function (i) { return pw.every(function (w, k) { return said[i + k] === w; }); });
-    });
-    // ...or two of its unusual words ("hic", "boom" for Dora's "Hic-Boom-Ohhh"): only everyday words of a title, said in
-    // passing, need the description's backing.
-    if (!titleHeard) titleHeard = tw.filter(function (w) { return saidSet[w] && !heardCommon[w]; }).length >= 2;
+    var heardTitle = function (d) {
+      var tw = d.name.filter(function (w, k, a) { return a.indexOf(w) === k; });
+      if (tw.length && tw.filter(function (w) { return saidSet[w]; }).length >= Math.max(2, Math.ceil(tw.length * 0.75))) return true;
+      // ...or one whole part of it said word for word, if that's no everyday phrase: Mythbusters' titles list their
+      // myths ("Explosive Decompression, Frog Giggin', Rear Axle"), and "as we test the myth of explosive decompression"
+      // names that episode even where the list has no description.
+      var part = String(d.e.name).split(/[,;:&!?()]+|\s[-–]\s/).some(function (pt) {
+        var pw = heardWords(pt);
+        if (pw.length < 2 || pw.some(function (w) { return heardCommon[w]; })) return false;
+        return (at[pw[0]] || []).some(function (i) { return pw.every(function (w, k) { return said[i + k] === w; }); });
+      });
+      // ...or two of its unusual words ("hic", "boom" for Dora's "Hic-Boom-Ohhh"): only everyday words of a title, said in
+      // passing, need the description's backing.
+      return part || tw.filter(function (w) { return saidSet[w] && !heardCommon[w]; }).length >= 2;
+    };
+    var titleHeard = !!(best && heardTitle(best.d));
+    // A clear winner: well ahead of the next (a little less far ahead will do when the evidence is strong, or when its
+    // title was said and the next one's wasn't: "We came to visit the three little piggies" is 8.6 for "Three Little
+    // Piggies", 6.1 for "ABC Animals" from "open", "came" and "animal").
+    var lead = best && best.score >= 15 ? 1.4 : titleHeard && second.d && !heardTitle(second.d) ? 1.3 : 1.6;
+    if (!best || best.score < 4 || best.hits.length < 2 || best.score < second.score * lead) return null;
     if (!titleHeard && best.about < best.score * 0.4) return null;
     var words = best.hits.slice(0, 8).map(function (h) { return h.w; });
     // The sentence that shows it best.
@@ -1038,7 +1050,7 @@
       ws.forEach(function (w) { if (best.d.set[w] && !seen[w]) { seen[w] = 1; v += idf(w) * best.d.set[w]; } });
       if (v > lineScore) { lineScore = v; line = l; }
     });
-    return { entry: best.d.e, score: Math.round(best.score * 10) / 10, margin: Math.round(best.score / Math.max(0.1, second.score) * 10) / 10, words: words, line: line ? { t: line.t, text: String(line.text).slice(0, 220) } : null,
+    return { entry: best.d.e, titled: titleHeard, score: Math.round(best.score * 10) / 10, margin: Math.round(best.score / Math.max(0.1, second.score) * 10) / 10, words: words, line: line ? { t: line.t, text: String(line.text).slice(0, 220) } : null,
       // The runners-up ("season x number" and score): a file whose name gives one of them keeps its name (see resolveEpisode).
       alts: scored.slice(1, 4).filter(function (x) { return x.score > 0; }).map(function (x) { return { key: x.d.e.key || x.d.e.season + 'x' + x.d.e.number, score: Math.round(x.score * 10) / 10 }; }) };
   }
@@ -1064,7 +1076,7 @@
     var key = JSON.stringify(texts) + '\u0002' + listKey(entries || []) + '\u0002' + (near ? listKey(near) : '-') + '\u0002' + (show || '') + (nt ? '\u0002' + Object.keys(nt).join(' ') : '');
     if (cardMemo.has(key)) {
       var hit = cardMemo.get(key);
-      return hit && { entry: entries[hit.i], score: hit.score, longer: hit.l >= 0 ? entries[hit.l] : null };
+      return hit && { entry: entries[hit.i], score: hit.score, longer: hit.l >= 0 ? entries[hit.l] : null, lead: hit.lead, words: hit.words };
     }
     var res = matchCardTextNow(texts, entries, near, show, nt);
     // "SpongeBob SquarePants" on the logo is one letter-pair away from the episode "SpongeBob SpareParts": a
@@ -1085,8 +1097,11 @@
         if (res && titleSimilarity(res.entry.name, w) >= 0.6 && fit(w) <= fit(res.entry.name)) res = null;
       });
     }
+    // A title whose only real words are the show's own ("To SquarePants or Not to SquarePants") is on the logo at the end
+    // of every opening: it's that title only when the whole of it is read, letter for letter, small words and all.
+    if (res && show && own.length && own.every(function (w) { return cardWords(show).indexOf(w) >= 0; }) && fit(res.entry.name) > 0.15) res = null;
     if (cardMemo.size > 5000) cardMemo.clear();
-    cardMemo.set(key, res && { i: entries.indexOf(res.entry), score: res.score, l: res.longer ? entries.indexOf(res.longer) : -1 });
+    cardMemo.set(key, res && { i: entries.indexOf(res.entry), score: res.score, l: res.longer ? entries.indexOf(res.longer) : -1, lead: res.lead, words: res.words });
     return res;
   }
   // Opening credits ("Story by Jon Colton Barry", "Storyboards by …", "Created by …") are read on the frames around a
@@ -1144,7 +1159,14 @@
     // (Read means read as a word: a long word's loose likeness somewhere in a jumble ("Clarinetland" in the readings of a
     // door sign saying "SQUIDWARD") doesn't count.)
     var read = ws.filter(function (w) { return wordHit(w, top.tokens || [], null) === 1; });
-    return n(rarest) < common && read.length && read.every(function (w) { return n(w) >= common; }) ? rarest : null;
+    if (n(rarest) < common && read.length && read.every(function (w) { return n(w) >= common; })) return rarest;
+    // A title resting on a character's name, read roughly ("SOUIDWRRD'S" on that door sign), while its own word got only
+    // the part credit of a few letters in the right order: that word has to be there after all.
+    if (wordHit(rarest, top.tokens || [], top.blob) === 1) return null;
+    var strong = ws.filter(function (w) { return w !== rarest && wordHit(w, top.tokens || [], top.blob) === 1; });
+    // (Every word it rests on a common one: "THAT ... FEELING" read cleanly is That Sinking Feeling, "Sinking" unread.)
+    var least = Math.min.apply(null, strong.map(n));
+    return strong.length && least >= 3 && n(rarest) * 2 <= least ? rarest : null;
   }
   function shortTitleRead(top) {
     var ws = cardWords(top.judged || top.entry.name).filter(function (w) { return !CARD_STOP[w]; });
@@ -1166,8 +1188,31 @@
     if (!w || wordHit(w, top.tokens || [], null) === 1) return true;
     return (top.s || []).some(function (x) { return fuzzyFind(w, x) <= Math.floor(w.length / 3); });
   }
+  // A title read letter for letter (one slip at most), from the start of one of a reading's words on.
+  function startsAWord(name, clean) {
+    var t = squash(name);
+    return (clean || []).some(function (x) {
+      var ws = cardWords(x);
+      for (var k = 0; k < ws.length; k++) {
+        var s = ws.slice(k).join('');
+        for (var L = t.length - 1; L <= t.length + 1; L++) if (L > 0 && s.length >= L && editDist(t, s.slice(0, L), 1) <= 1) return true;
+      }
+      return false;
+    });
+  }
+  // Lettering read with digits for letters ("G00 600 Eas" for "Goo Goo Gas"): the same reading with them as letters.
+  // Only a reading that mixes them inside a word (a real number, "20,000", stays as it is), and only short numbers.
+  var DIGIT_LETTER = { 0: 'o', 1: 'l', 5: 's', 6: 'g', 8: 'b' };
+  function letterized(x) {
+    if (!/[a-z][0-9]|[0-9][a-z]/i.test(x)) return null;
+    var y = String(x).replace(/[A-Za-z0-9]+/g, function (tok) {
+      return /[A-Za-z]/.test(tok) || tok.length <= 4 ? tok.replace(/[01568]/g, function (d) { return DIGIT_LETTER[d]; }) : tok;
+    });
+    return y !== x ? y : null;
+  }
   function matchCardTextNow(texts, entries, near, show, nt) {
     var all = (Array.isArray(texts) ? texts : [texts]).map(dropCredits);
+    all = all.concat(all.map(letterized).filter(Boolean));
     // A title card reads as a few words. A busy picture reads as a long jumble, and the more
     // jumble there is, the easier it is for a title to "appear" by chance. So long readings only
     // count for long words read exactly; the looser comparisons use the short readings.
@@ -1206,7 +1251,7 @@
         if (t.length < 4) return;
         // Letters in a row, spaces ignored: only trusted when it's a near-perfect fit (long garbage can
         // otherwise look like a long title), else the word-by-word score decides.
-        var sub = 0, subIn = 0;
+        var sub = 0, subIn = 0, subFrom = null;
         // A one-word title only counts letter-for-letter in a short reading that's little more than the title
         // ("porters, + old" holds "sold" only by running two words together).
         var oneWord = cardWords(name).filter(function (w) { return !CARD_STOP[w] || CARD_SHORT[w]; }).length === 1;
@@ -1214,7 +1259,7 @@
           var d = fuzzyFind(t, x);
           var sc = 1 - d / t.length;
           if (t.length <= 5 && d > 0) sc = 0; // short titles ("Suds", "Texas") must be exact
-          if (sc > sub) { sub = sc; subIn = x.length; }
+          if (sc > sub) { sub = sc; subIn = x.length; subFrom = x; }
         });
         // Titles near where this file should be are a small, likely pool: there the letters-in-a-row
         // score counts as before. Anywhere else the words themselves have to show up.
@@ -1232,7 +1277,7 @@
           if (!others.some(function (w) { return !!wordHit(w, tokens, blob); })) best = 0;
         }
         // (subIn: how long the reading was that the title's letters were found in, for the check below.)
-        if (!top1 || best > top1.score) top1 = { entry: e, score: best, ws: ws, scattered: subIn > t.length * 1.25, tokens: tokens, words: seenWords, s: s, blob: blob, clean: clean, judged: name };
+        if (!top1 || best > top1.score) top1 = { entry: e, score: best, ws: ws, scattered: subIn > t.length * 1.25, tokens: tokens, words: seenWords, s: s, blob: blob, clean: clean, judged: name, from: subFrom };
       });
       if (top1) scored.push(top1);
     });
@@ -1253,17 +1298,33 @@
     })[0];
     // Titles near where this file should be (by its number) need less; anywhere else, more.
     var isNear = near && near.indexOf(top.entry) >= 0;
-    var long = squash(top.entry.name).length >= 10;
+    // (How long the part of the title that was judged is: "Phineas and Ferb Get Busted" is judged by "Get Busted" alone, a
+    // short title, which a credits jumble near it, "Segey Bu Sayler", was 0.61 like.)
+    var judged = squash(top.judged || top.entry.name);
+    var long = judged.length >= 10;
     var need = isNear ? (long ? 0.5 : 0.62) : (long ? 0.6 : 0.7);
     var margin = isNear ? 0.08 : 0.15;
     // Only a loose letter-for-letter likeness, and not one of the title's words seen: needs more
     // ("ae So ZENON ~¥) 0) TC" is not "As Seen on TV").
     if (!top.ws && isNear) need = Math.max(need, 0.6);
     // A short title with none of its words read, its letters scattered through a longer smudge ("pd i to ps TY A rs" is
-    // 0.67 like "Flop Starz"; "& 4 rg Jig A; ESLER we
-    // NL" is 0.64 like "Got Game?"), is chance: the likeness has to be clearer. (A short rough reading that's little
-    // more than the title, "P a kto" for "Plankton!", is another matter.)
-    if (!top.ws && top.scattered && squash(top.entry.name).length < 10) need = Math.max(need, 0.7);
+    // 0.67 like "Flop Starz"; "& 4 rg Jig A; ESLER we NL" is 0.64 like "Got Game?"), is chance: the likeness has to be
+    // clearer. (A short rough reading that's little more than the title, "P a kto" for "Plankton!", is another matter.)
+    if (!top.ws && top.scattered && judged.length < 10) need = Math.max(need, 0.7);
+    // ...and one found only by running the end of one word into the next ("amine) Wigs" holds "newigs", one letter from
+    // "New Digs") is chance too: a short title has to be there nearly letter for letter, starting where a word starts.
+    if (!top.ws && top.scattered && judged.length < 10 && !startsAWord(top.judged || top.entry.name, top.clean)) return null;
+    // ...and a short title none of whose words were read, read only roughly, needs a word read that begins as it does: a
+    // rough reading still starts right ("P a kto" for "Plankton!"), a jumble seldom does ("1% rE wr Pgs" is 0.64 like
+    // "New Digs", a frame after a fade on Fungus Among Us's card).
+    // (The reading its letters were found in: another reading of the frame with a word that happens to begin so doesn't count.
+    // One word read as long as the title and mostly like it is a reading of it, first letter wrong or not: "CARNORM" is
+    // Earworm's card.)
+    var fromIt = (top.clean || []).filter(function (x) { return top.from && squash(x) === top.from; });
+    var oneWordOf = fromIt.some(function (x) { return cardWords(x).length === 1 && Math.abs(squash(x).length - judged.length) <= 1; }) && top.score >= 0.7;
+    if (!top.ws && !oneWordOf && judged.length < 10 && top.score < CLEAR_READ && !(fromIt.length ? fromIt : top.clean || []).some(function (x) {
+      return cardWords(letterized(x) || x).concat(cardWords(x)).some(function (w) { return w.charAt(0) === judged.charAt(0); });
+    })) return null;
     // ...and a title made of only a few different letters, repeated ("Choo Choo": c, h, o), all the more: those
     // turn up in any jumble ("oo… Coup… hg oot" is 0.63 like it). Without one of its words read, it has to be
     // close letter for letter.
@@ -1295,7 +1356,9 @@
     // rest may just not have been read yet (the scanner then looks again a moment later).
     var tq = squash(top.entry.name);
     var longerE = (entries || []).filter(function (e) { return e !== top.entry && e.number != null && squash(e.name).length > tq.length + 3 && squash(e.name).indexOf(tq) === 0; })[0] || null;
-    return { entry: top.entry, score: Math.round(top.score * 100) / 100, longer: longerE };
+    return { entry: top.entry, score: Math.round(top.score * 100) / 100, longer: longerE,
+      // How far ahead of the next-best title it is, and how many of its words were read.
+      lead: Math.round((top.score - (rival ? rival.score : 0)) * 100) / 100, words: top.words.length };
   }
 
   /**
@@ -1371,6 +1434,17 @@
         note: 'This video is ' + Math.round(mins) + ' minutes long, the length of S' + pad2(alt.season) + 'E' + pad2(alt.number) + ' “' + alt.name + '” (' + alt.runtime +
           ' minutes), the only episode near this season that long. Its title card couldn’t be read: check it.' };
     }
+    // Known only from a few words heard here and there, not sure, and the episodes heard add up to far less than the video:
+    // a special as long as the video, the only one near this season, is likelier (a 42-minute "Atlantis SquarePantis" where
+    // "Sing a song" and "ice cream" were heard). Suggested, and asked.
+    if (r && r.how === 'heard' && !r.sure && mins && parsed.season != null) {
+      var heardEs = (r.entries || []).map(function (x) { return (list || []).filter(function (e) { return e.season === x.season && e.number === x.number; })[0]; }).filter(Boolean);
+      var heardMins = heardEs.reduce(function (n, e) { return n + (e.runtime || 0); }, 0);
+      var alt2 = heardMins && heardMins < mins * 0.6 ? onlyAsLong(mins, list, parsed.season, heardEs) : null;
+      if (alt2) return { season: alt2.season, number: alt2.number, end: null, name: alt2.name, how: 'length', sure: false, entries: [alt2],
+        note: 'This video is ' + Math.round(mins) + ' minutes long, the length of S' + pad2(alt2.season) + 'E' + pad2(alt2.number) + ' “' + alt2.name + '” (' + alt2.runtime +
+          ' minutes), the only episode near this season that long. What was heard in it fit ' + joinNames(heardEs) + ' only loosely: check it.' };
+    }
     return lengthDoubt(r, ctx || {}, list);
   }
   // A video much longer than what it was matched to, with no title card to back the match, is worth a
@@ -1408,6 +1482,16 @@
   }
   // The one episode of season (or the seasons either side) as long as a video of mins minutes, give or take 8% (and
   // clearly longer than the episodes named), or null when none or several are.
+  // An episode a video of mins minutes can't be (so its title isn't looked for on the video's cards): a short of a minute
+  // or two (a promo, "SpongeGod") in a video of ten minutes or more ("SDONGEB08" is closer to "SpongeGod" than to "What Ever
+  // Happened to SpongeBob?", the card it was), and an extra from season 0 not much more than half as long as the video,
+  // unless the name says season 0 (Trenchbillies' banner, "Legends of Bikini Bottom", read as the 6-minute "Behind the
+  // Scenes: Legends of Bikini Bottom" in an 11-minute video).
+  function tooShortFor(e, mins, nameSeason) {
+    if (!e || !e.runtime || !mins) return false;
+    if (e.runtime <= 2 && mins >= 10) return true;
+    return e.season === 0 && nameSeason !== 0 && e.runtime <= 8 && e.runtime < mins * 0.6;
+  }
   function onlyAsLong(mins, list, season, named) {
     var longest = Math.max.apply(null, (named || []).map(function (e) { return e.runtime || 0; }).concat([0]));
     var fit = (list || []).filter(function (e) {
@@ -1423,6 +1507,16 @@
     var titled = null; // the episode(s) the name's title is (set when title cards are judged)
     var season = parsed.season != null ? parsed.season : 1;
     var file = ctx.file || {};
+    // The episode the name's title is, by matchByTitle; but when that's one episode the video is far too long for, and the
+    // list has one longer-titled version of it that's as long as the video, that one: "Phineas and Ferb Musical Cliptastic
+    // Countdown" in a 33-minute video is "...Hosted by Kelly Osbourne" (33 minutes), not season 2's 22-minute one.
+    var byTitle = function (title) {
+      var m = matchByTitle(title, list, season), e = m && m.entries.length === 1 ? m.entries[0] : null;
+      if (!e || !file.minutes || !e.runtime || Math.abs(e.runtime - file.minutes) <= Math.max(3, e.runtime * 0.2)) return m;
+      var n = normEp(e.name).trim();
+      var longer = (list || []).filter(function (x) { return x !== e && x.number != null && normEp(x.name).indexOf(n) >= 0 && isSpecialFitting(x, file.minutes, list); });
+      return longer.length === 1 ? { season: longer[0].season, entries: [longer[0]], contiguous: true, coverage: m.coverage } : m;
+    };
     // The video's own length settles "one cartoon or a half-hour" for this file.
     var hour = false;
     if (ctx.segmented && file.minutes) {
@@ -1503,9 +1597,12 @@
       // The name's season, when it gives one (see matchCardText).
       // (...and the season of the episode the name's title is, when it gives one that's listed: "S00E01 - Christmas Who" is
       // S02E09.)
-      titled = parsed.episodeTitle ? matchByTitle(parsed.episodeTitle, list, season) : null;
+      titled = parsed.episodeTitle ? byTitle(parsed.episodeTitle) : null;
       var titledSeasons = titled && titled.entries ? titled.entries.map(function (e) { return e.season; }) : [];
       var inSeason = parsed.season != null ? pool.filter(function (e) { return Math.abs(e.season - parsed.season) <= 1 || titledSeasons.indexOf(e.season) >= 0; }) : null;
+      // Episodes this video can't be aren't looked for on its cards at all (see tooShortFor).
+      var noShort = function (e) { return !tooShortFor(e, file.minutes, parsed.season); };
+      var cardPool = pool.filter(noShort), cardIn = inSeason && inSeason.filter(noShort);
       // (Only from the name's season or the ones either side, as for title cards: what the theme song "sounds like"
       // in season 5 is never this file.)
       var heardEntry = function (c) { var k = String(c.heard.key || '').split('x'); return (inSeason || pool).filter(function (e) { return e.season === +k[0] && e.number === +k[1]; })[0] || null; };
@@ -1519,7 +1616,7 @@
       // video. (Reading the video allowed the same, so a card it stopped at is never thrown away here.)
       var anchors = exp.concat(noNumber ? [] : seasonList.filter(function (e) { return e.number === (parsed.episode || 1); }));
       cardsIn.forEach(function (c) {
-        var a0 = c.mark ? c.mark : c.heard ? heardEntry(c) : (matchCardText(c.texts, pool, null, ctx.show || parsed.title, inSeason, ctx.notTitle) || {}).entry;
+        var a0 = c.mark ? c.mark : c.heard ? heardEntry(c) : (matchCardText(c.texts, cardPool, null, ctx.show || parsed.title, cardIn, ctx.notTitle) || {}).entry;
         if (a0) anchors.push(a0);
       });
       var near = seasonList.filter(function (e) { return anchors.some(function (x) { return x.season === e.season && Math.abs(x.number - e.number) <= 6; }); });
@@ -1528,17 +1625,20 @@
       cardsIn.forEach(function (c, ci) {
         // A title card you marked yourself: no reading needed, and it beats anything Shelf read.
         var mm = c.mark ? pool.filter(function (e) { return e.season === c.mark.season && e.number === c.mark.number; }).map(function (e) { return { entry: e, score: 2 }; })[0] || null
-          : c.heard ? (heardEntry(c) ? { entry: heardEntry(c), score: 1.5, heard: true, hs: c.heard.score || 0, hm: c.heard.margin || 0, alts: c.heard.alts || [] } : null)
-            : matchCardText(c.texts, pool, near, ctx.show || parsed.title, inSeason, ctx.notTitle);
+          : c.heard ? (heardEntry(c) ? { entry: heardEntry(c), score: 1.5, heard: true, hs: c.heard.score || 0, hm: c.heard.margin || 0, ht: !!c.heard.titled, alts: c.heard.alts || [] } : null)
+            : matchCardText(c.texts, cardPool, near, ctx.show || parsed.title, cardIn, ctx.notTitle);
         // A short of a minute or two (a promo, "SpongeGod") is never what a long video holds: a reading of it is something else.
-        if (mm && !c.mark && mm.entry.runtime && mm.entry.runtime <= 2 && file.minutes >= 10) mm = null;
+        if (mm && !c.mark && tooShortFor(mm.entry, file.minutes, parsed.season)) mm = null;
         var slot = c.mark ? 'm' + ci : c.part;
-        if (mm && (!best[slot] || mm.score > best[slot].score)) best[slot] = Object.assign({ t: c.t }, mm);
+        // (A title card read beats anything heard in the same part, and the other way round never: SpongeBob's theme song,
+        // heard as "20,000 Patties Under the Sea", beat "The Krusty Sponge" read letter for letter.)
+        var was = best[slot];
+        if (mm && (!was || (was.heard && !mm.heard) || (!!was.heard === !!mm.heard && mm.score > was.score))) best[slot] = Object.assign({ t: c.t }, mm);
       });
       // Listening is the weakest clue. When the file's name and a title card read (or marked) agree, a hearing of
       // anything else is dropped: "Bubblestand - Ripped Pants" with the Ripped Pants card read is never split
       // because the theme song sounded like another episode.
-      var namedAll = parsed.episodeTitle ? matchByTitle(parsed.episodeTitle, list, season) : null;
+      var namedAll = parsed.episodeTitle ? byTitle(parsed.episodeTitle) : null;
       var nameSays = exp.concat(namedAll && namedAll.contiguous && namedAll.season === season ? namedAll.entries : []);
       var says = function (e) { return nameSays.indexOf(e) >= 0; };
       if (Object.keys(best).some(function (k) { return !best[k].heard && says(best[k].entry); })) {
@@ -1549,14 +1649,32 @@
         var lastNo = parsed.episodeEnd || parsed.episode;
         var nameFits = !!(namedAll && namedAll.season === season && namedAll.entries.length && parsed.episode != null &&
           namedAll.entries.every(function (e) { return e.number >= parsed.episode && e.number <= lastNo; }));
+        // ...nor when it names two or more episodes in a row, one of them confirmed by its card, whatever its numbers (a
+        // release numbering its own way: "S07E25E26 Back to the Past - The Bad Guy Club for Villains" is S07E16-E17, and
+        // a smudge inside Back to the Past was "read" as "Gary in Love").
+        if (namedAll && namedAll.contiguous && namedAll.entries.length >= 2) nameFits = true;
         // (Nor does one from another season: a garbled credits frame "read" as season 11's "The String".)
         if (nameFits) Object.keys(best).forEach(function (k) { var b = best[k]; if (!b.heard && (b.score < CLEAR_READ || b.entry.season !== season) && !says(b.entry)) delete best[k]; });
       }
       // The name's title is a special as long as the video ("S00E04 - Ugh", 24 minutes): it has one title card, so only a
-      // clear reading of another episode overrules the name (Ugh's stone lettering can't be read; two jumbles were 0.79
-      // like "You Wish" and 0.6 like "Krabby Land").
+      // clear reading of another episode that could fill the video too (a misnamed special) overrules the name. Not a rough
+      // reading (Ugh's stone lettering can't be read; two jumbles were 0.79 like "You Wish" and 0.6 like "Krabby Land"), not
+      // something heard, and not the card of an ordinary episode, however clear: specials show those as clips and flashbacks
+      // (Phineas' Birthday Clip-o-Rama shows "Tri-Stone Area"'s, Phineas and Ferb: Star Wars "Gi-Ants"', Last Day of
+      // Summer "Primal Perry"'s).
       var namedSpecial = namedAll && namedAll.entries && namedAll.entries.length === 1 && isSpecialFitting(namedAll.entries[0], file.minutes, list) ? namedAll.entries[0] : null;
-      if (namedSpecial) Object.keys(best).forEach(function (k) { var b = best[k]; if (!b.heard && b.score < CLEAR_READ && b.entry !== namedSpecial) delete best[k]; });
+      if (namedSpecial) Object.keys(best).forEach(function (k) {
+        var b = best[k];
+        if (b.entry !== namedSpecial && !/^m/.test(k) && (b.heard || b.score < CLEAR_READ || !isSpecialFitting(b.entry, file.minutes, list))) delete best[k];
+      });
+      // A card read clearly for an episode far longer than the video (S06E24, 23 minutes, "Truth or Square", 52): the video
+      // is a piece of that special, cut in two, and nothing else is in it. What was heard later on ("20,000 Patties Under
+      // the Sea") or read roughly is the special's own story.
+      var mOf = function (e) { return e.runtime % 15 === 0 ? e.runtime * 0.75 : e.runtime; };
+      var pieceOf = file.minutes ? Object.keys(best).map(function (k) { return best[k]; }).filter(function (b) {
+        return !b.heard && b.score >= CLEAR_READ && b.entry.runtime && mOf(b.entry) >= file.minutes * 1.6;
+      })[0] : null;
+      if (pieceOf) Object.keys(best).forEach(function (k) { if (!/^m/.test(k) && best[k].entry !== pieceOf.entry) delete best[k]; });
       // A card in the first few minutes is the first cartoon's, whichever part of the search found it: a special's comes
       // after a long opening (Party Pooper Pants' at 2:56, after Patchy the Pirate), found by a later look.
       if (best[0] == null) {
@@ -1580,7 +1698,7 @@
       // The file's name already gives an episode title, and the video says another episode: never overruled
       // quietly. Clear evidence (a card, or words that fit far better than anything else) → asked, with both;
       // a weak hearing ("flute" heard as "flu") → the title in the name stands.
-      var namedM = parsed.episodeTitle && !marks.length && found.length === 1 ? matchByTitle(parsed.episodeTitle, list, season) : null;
+      var namedM = parsed.episodeTitle && !marks.length && found.length === 1 ? byTitle(parsed.episodeTitle) : null;
       var namedE = namedM && namedM.entries && namedM.entries.length === 1 ? namedM.entries[0] : null;
       // The name gives one cartoon and the card the other one it aired with, in a video long enough for both
       // ("S01E04 Bubblestand", card "Ripped Pants"): the half-hour, not a disagreement.
@@ -1595,7 +1713,11 @@
         // What was heard fits the episode the name gives nearly as well (at least half as well: the runner-up, say):
         // listening only narrowed it down, and the name settles it.
         var namedAlt = (b0.alts || []).filter(function (a) { return a.key === namedE.season + 'x' + namedE.number; })[0];
-        if (cardHow === 'heard' && (!(b0.hm >= 2 && b0.hs >= 10) || (namedAlt && namedAlt.score >= b0.hs * 0.5))) found = [];
+        // Clear enough to ask: words that fit far better than anything else, far ahead of the rest, or that episode's own
+        // title said (a release that swapped its names: "S01E07 - Treasure Island" held Three Little Piggies, "We came to
+        // visit the three little piggies"; "S01E04 - Hic-Boom-Ohhh" held Treasure Island, "A pirate parrot!").
+        var heardClear = b0.hm >= 2 && b0.hs >= 10 || b0.hm >= 3 && b0.hs >= 8 || b0.ht && b0.hs >= 6 && b0.hm >= 1.3;
+        if (cardHow === 'heard' && (!heardClear || (namedAlt && namedAlt.score >= b0.hs * 0.5))) found = [];
         else return out(found, cardHow, false, 'The file’s name says “' + namedE.name + '”, but ' + (cardHow === 'heard' ? 'what’s said at the start fits ' : 'its title card reads ') +
           'S' + pad2(found[0].season) + 'E' + pad2(found[0].number) + ' “' + found[0].name + '”. Check which it is.');
       }
@@ -1613,22 +1735,28 @@
           // ...unless Shelf saw another cartoon start further in (a card between two black fades,
           // or its opening credits).
           !cardsIn.some(function (c) { return c.part >= 1 && c.boundary; });
+        // How long the video is next to how long that episode runs says best whether it's alone in there (a list's
+        // 15 or 30 minutes is the TV slot: about three quarters of it is the episode, as in scan.js runSecs).
+        var epMins = found.length === 1 && found[0].runtime ? (found[0].runtime % 15 === 0 ? found[0].runtime * 0.75 : found[0].runtime) : 0;
+        var ratio = epMins && file.minutes ? file.minutes / epMins : 0;
+        // Long enough for another episode whose card wasn't read: the one that aired with it, else the next one (asked).
+        var roomForMore = function () {
+          if (!(ratio >= 1.6) || parsed.halves || parsed.episodeEnd) return null;
+          // (Not one whose title card another video in the folder read: ctx.held, "season x number". SpongeBob's sixth-season
+          // DVD pairs Gullible Pants with Overbooked; the two between them were read in other videos.)
+          var held = ctx.held || {}, isHeld = function (e) { return !!held[e.season + 'x' + e.number]; };
+          var mate = g && g.length > 1 && !g.some(isHeld) ? g : null;
+          var sl = seasonEntries(list, found[0].season).filter(function (e) { return e.number != null; }).sort(function (x, y) { return x.number - y.number; });
+          var nxt = sl.filter(function (e) { return e.number > found[0].number && !isHeld(e); })[0];
+          var guess = mate || (nxt ? [found[0], nxt] : null);
+          var many = Math.max(2, Math.round(ratio));
+          return guess ? out(guess, cardHow, false, 'Shelf read one title card (' + found[0].name + '), but the video is long enough for ' + many + ' episodes. The other one is likely ' +
+            joinNames(guess.filter(function (e) { return e !== found[0]; })) + ' (' + (mate ? 'it aired with it' : nxt.number > found[0].number + 1 ? 'the next in the list that no other video here holds' : 'the next in the list') + '). Check it, or use Inspect… to change it.') : null;
+        };
         if (onlyFirst) {
-          // How long the video is next to how long that episode runs says best whether it's alone in there (a list's
-          // 15 or 30 minutes is the TV slot: about three quarters of it is the episode, as in scan.js runSecs).
-          var epMins = found[0].runtime ? (found[0].runtime % 15 === 0 ? found[0].runtime * 0.75 : found[0].runtime) : 0;
-          var ratio = epMins && file.minutes ? file.minutes / epMins : 0;
           if (ratio && ratio <= 1.4) return out(found, cardHow, true);
-          if (ratio >= 1.6) {
-            // Long enough for another episode whose card wasn't read: the one that aired with it, else the next one.
-            var mate = g && g.length > 1 ? g : null;
-            var sl = seasonEntries(list, found[0].season).filter(function (e) { return e.number != null; }).sort(function (x, y) { return x.number - y.number; });
-            var nxt = sl.filter(function (e) { return e.number === found[0].number + 1; })[0];
-            var guess = mate || (nxt ? [found[0], nxt] : null);
-            var many = Math.max(2, Math.round(ratio));
-            if (guess) return out(guess, cardHow, false, 'Shelf read one title card (' + found[0].name + '), but the video is long enough for ' + many + ' episodes. The other one is likely ' +
-              joinNames(guess.filter(function (e) { return e !== found[0]; })) + ' (' + (mate ? 'it aired with it' : 'the next in the list') + '). Check it, or use Inspect… to change it.');
-          }
+          var more1 = roomForMore();
+          if (more1) return more1;
           var long1 = found[0].runtime && found[0].runtime >= 18;
           return out(found, cardHow, !!long1, long1 ? '' : 'Shelf read one title card (' + found[0].name + ') and no second one further in, so this looks like one long episode. If it does hold a second cartoon, use Inspect… to add it.');
         }
@@ -1640,23 +1768,39 @@
         if (g && g.length > found.length && (ctx.mode === 'halfhours' || parts > 1 || !together)) {
           // Only trust that guess if the file's own number points at the same half-hour.
           // (Not when this season's names are known to be numbered another way: see ctx.namesOff.)
-          var agrees = exp.length && !ctx.namesOff && exp.every(function (e) { return g.indexOf(e) >= 0; });
+          var agrees = exp.length && !ctx.namesOff && exp.every(function (e) { return g.indexOf(e) >= 0; }) ||
+            // ...or the titles in its name are that half-hour, whatever its number ("S07E25E26 Back to the Past - The Bad
+            // Guy Club for Villains", Back to the Past's card read: S07E16-E17).
+            !!(namedAll && namedAll.contiguous && namedAll.entries.length === g.length && g.every(function (e) { return namedAll.entries.indexOf(e) >= 0; }));
           var cardSays = (cardHow === 'heard' ? 'Heard “' : 'Title card: “') + joinNames(found) + '”';
           return out(g, cardHow, !!agrees, agrees ? '' : noNumber || ctx.namesOff ? cardSays + '. The rest is what aired with it' + (ctx.namesOff ? ' (this season’s file names are numbered differently from the list, so they can’t settle it). Check it.' : '.')
             : cardSays + ', but the file’s name points to ' + codeOf(exp.length ? exp : g) + '.');
         }
+        // One cartoon's card, and the video twice its length (S06E01: "House Fancy" read, "Krabby Road" not, a scene change
+        // further in taken for another cartoon starting): never one sure episode.
+        if (found.length === 1 && !parsed.halves && !parsed.episodeEnd) { var more2 = roomForMore(); if (more2) return more2; }
         if (together) return out(found, cardHow, true);
         var apart = out([found[0]], cardHow, false, 'The title cards show episodes that aren’t next to each other (' + found.map(function (e) { return 'S' + pad2(e.season) + 'E' + pad2(e.number) + ' ' + e.name; }).join(', ') + '). Plex can only name a file as a run of episodes in a row, so split it into one file per cartoon below.');
+        // Each one's card read clearly (not just heard; nearly letter for letter, or two of its words read and well ahead of
+        // any other title): splitting the file settles it, nothing to ask.
+        var clearOf = {};
+        Object.keys(best).forEach(function (k) { var b = best[k]; if (!b.heard && (b.score >= CLEAR_READ || b.score >= 0.7 && b.lead >= 0.2 && b.words >= 2)) clearOf[b.entry.season + 'x' + b.entry.number] = true; });
         // In the order they play in the video.
         apart.entries = found.slice().sort(function (a, b) { return (cardAt[a.season + 'x' + a.number] || 0) - (cardAt[b.season + 'x' + b.number] || 0); })
-          .map(function (e) { return { season: e.season, number: e.number, name: e.name, runtime: e.runtime || null, card: cardAt[e.season + 'x' + e.number] }; });
+          .map(function (e) { return { season: e.season, number: e.number, name: e.name, runtime: e.runtime || null, card: cardAt[e.season + 'x' + e.number], clear: !!clearOf[e.season + 'x' + e.number] }; });
+        // ...all of them in the season the file's name gives (or next to it).
+        apart.clear = apart.entries.every(function (e) { return e.clear && (season == null || Math.abs(e.season - season) <= 1); }) &&
+          // ...and they fill the video: three Legends of Bikini Bottom cartoons read (34 minutes) in a 68-minute video of
+          // six is half of it, not settled. (A list without lengths can't tell.)
+          !(file.minutes && apart.entries.every(function (e) { return e.runtime > 0; }) &&
+            apart.entries.reduce(function (s, e) { return s + (e.runtime % 15 === 0 ? e.runtime * 0.75 : e.runtime); }, 0) < file.minutes * 0.7);
         apart.needsSplit = true;
         return apart;
       }
     }
     // 1. Titles beat numbers.
     if (parsed.episodeTitle) {
-      var m = matchByTitle(parsed.episodeTitle, list, season);
+      var m = byTitle(parsed.episodeTitle);
       if (m && m.contiguous && ctx.mode === 'halfhours' && m.season === season && !parsed.numberFromTitle) {
         // Files here are half-hours: a title naming one cartoon means the whole half-hour it's in.
         var hg = halfHourGroups(seasonEntries(list, season)).filter(function (g) { return g.indexOf(m.entries[0]) >= 0; })[0];
@@ -1767,6 +1911,7 @@
     matchByTitle: matchByTitle,
     cardSpot: cardSpot,
     CLEAR_READ: CLEAR_READ,
+    tooShortFor: tooShortFor,
     matchCardText: matchCardText,
     otherCardWords: otherCardWords,
     matchHeard: matchHeard,

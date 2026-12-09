@@ -758,6 +758,7 @@ if (gotLock) app.whenReady().then(() => {
     const runtimesFor = new Map(jobs.map((j) => [j.key, Array.isArray(j.runtimes) ? j.runtimes.slice(0, 3000).map((m) => Math.max(0, Math.min(600, Number(m) || 0))) : []]));
     const nearFor = new Map(jobs.map((j) => [j.key, new Set(Array.isArray(j.near) ? j.near.map(String).slice(0, 200) : [])]));
     const showFor = new Map(jobs.map((j) => [j.key, String(j.show || '').slice(0, 200)]));
+    const namedFor = new Map(jobs.map((j) => [j.key, /^\d{1,4}x\d{1,5}$/.test(String(j.named || '')) ? String(j.named) : null]));
     const okHere = new Set(pickedVideos([...titlesFor.keys()].filter((k) => !onServer.has(k))));
     const files = [...titlesFor.keys()].filter((k) => onServer.has(k) || okHere.has(k)).slice(0, 2000); // in the order asked (the list's order)
     if (!files.length) return {};
@@ -840,7 +841,10 @@ if (gotLock) app.whenReady().then(() => {
     }
     // Listen to the first two minutes (where a show says what's in this episode); not sure yet, the next two too
     // (up to six minutes). → the match, or null.
-    async function hear(src, from, entries, limit, seasons, seen) {
+    // skipBefore (seconds into the video, or null): what's said before it is the show's opening, not this episode (on a show
+    // with title cards, everything before where its first card usually is: SpongeBob's theme song, "...under the sea", was
+    // "20,000 Patties Under the Sea" with "patty" said once in the first minutes).
+    async function hear(src, from, entries, limit, seasons, seen, skipBefore) {
       let heard = { text: '', lines: [] }, m = null;
       // Words said in most of this show's episodes so far (its opening, its hosts' names) don't tell them apart.
       const ignore = {};
@@ -848,9 +852,13 @@ if (gotLock) app.whenReady().then(() => {
       for (let k = 0; k < 3 && !cardCancel; k++) {
         const at = from + k * 120;
         if (limit && at >= limit - 30) break;
-        const h = await listener().listen(src, at, 120);
+        const h0 = await listener().listen(src, at, 120);
+        const kept = skipBefore != null ? (h0.lines || []).filter((l) => l.t >= skipBefore) : null;
+        const h = kept ? { text: kept.map((l) => l.text).join(' '), lines: kept } : h0;
         heard = { text: (heard.text + ' ' + h.text).trim(), lines: heard.lines.concat(h.lines) };
-        m = P.matchHeard(heard, entries, { seasons, ignore });
+        // (An answer from the first minutes isn't lost when two more minutes bring another episode's words level with it:
+        // the last answer found stands, unless a later one replaces it.)
+        m = P.matchHeard(heard, entries, { seasons, ignore }) || m;
         if (m && m.margin >= 2) break;
       }
       if (seen && heard.text) { seen.listened++; for (const w of new Set(P.heardWords(heard.text.slice(0, 2500)))) seen.words.set(w, (seen.words.get(w) || 0) + 1); }
@@ -867,11 +875,22 @@ if (gotLock) app.whenReady().then(() => {
       if (sn && sn.quickAll) return;
       const mins = (runtimesFor.get(f) || []).filter((m) => m > 0).sort((a, b) => a - b), usual = mins.length ? mins[mins.length >> 1] : 0;
       const p = probe.duration(f).then((secs) => {
-        const n = partsIn(secs, usual);
+        const n = partsFor(f, secs, usual);
         return { secs, n, stills: scan.prepareStills(f, secs, n) };
       });
       p.catch(() => {});
       ahead.set(f, p);
+    }
+    // How many episodes the video holds, by the show's usual episode length (one: only its start has a title card). 0 when
+    // the list gives no lengths: then by the video's length alone.
+    // The file's name gives one episode by its title, a special as long as the video (clearly longer than the show's usual
+    // one): it has one title card, at its start, so only the start is looked at (and listened to). Searching the rest of an
+    // hour-long special for the cards of cartoons that aren't there took two minutes or more. (Not a Deep Scan: that looks
+    // everywhere.)
+    function partsFor(f, secs, usual) {
+      const n = partsIn(secs, usual), named = namedFor.get(f), fk = keysFor.get(f) || [], k = named ? fk.indexOf(named) : -1;
+      const m = k >= 0 ? (runtimesFor.get(f) || [])[k] : 0;
+      return !deep && n > 1 && m && usual && m >= usual * 1.4 && runSecs(m) >= secs * 0.7 && runSecs(m) <= secs * 1.15 ? 1 : n;
     }
     // proxy: the reader for videos on the server (null when there are none, or the server couldn't be reached: why).
     async function readAll(proxy, why) {
@@ -910,20 +929,27 @@ if (gotLock) app.whenReady().then(() => {
         try {
           // How many episodes the video holds, by the show's usual episode length (one: only its start has a title
           // card). 0 when the list gives no lengths: then by the video's length alone.
-          const nParts = partsIn(secs, usual);
+          const nParts = partsFor(f, secs, usual);
+          // Never an episode this video can't be (see parser.js tooShortFor; this list numbers every episode as season 1).
+          const realSeason = new Map(entries.map((e, n) => [e, +String(fk[n] || '').split('x')[0]]));
+          const notShort = (e) => !P.tooShortFor({ runtime: e.runtime, season: realSeason.get(e) }, secs / 60, sn0);
+          const cardList = entries.filter(notShort), cardNear = near.filter(notShort), cardIn = inSeason && inSeason.filter(notShort);
+          // A loud start (see below), measured meanwhile: it only takes the sound, about a second and a half that otherwise
+          // came after everything else. (Videos on this computer.)
+          const loud = src ? Promise.resolve(null) : require('./loudstart').measure(f, secs).catch(() => null);
           // The next video's still moments, found meanwhile (unless this show is only listened to now).
           if (!skipCards && !(seen.files >= 1 && seen.cards === 0 && seen.heard > 0)) prepareAhead(files[i + 1]);
           const r = skipCards ? { texts: [], parts: 0 } : await scan.scanFile(src ? src.url : f, secs, {
             deep, maxParts: nParts, stills: made && made.n === nParts ? made.stills : null,
             // Where the first title card was in this show's other videos (the middle of the last few).
-            cardAt: usualAt(seen.firstCard, 2),
+            cardAt: usualAt(seen.firstCard, 2), cardAtAlso: scan.usualMoments(seen.firstCard, 2).slice(1),
             // How long after a fade to black, and after a silence (and how long that was), this show's cards were.
             cardAfterBlack: lastFew(seen.afterBlack), cardAfterQuiet: usualGaps(seen.afterQuiet), cardQuietLen: lastFew(seen.quietLen),
             // The quick look a moment after the silences, unless this show's cards never come after one. (Not for a video
             // on your server: hearing the silences reads the same minutes of video the picture search then reads again,
             // so over SSH it nearly doubled what's fetched, more than the whole file.)
             quick: !src && !(seen.cards >= 3 && !seen.afterQuiet.length),
-            isMatch: (texts) => P.matchCardText(texts, entries, near, showFor.get(f), inSeason, notTitle),
+            isMatch: (texts) => P.matchCardText(texts, cardList, cardNear, showFor.get(f), cardIn, notTitle),
             // How long the list says an episode is (a shorter one than usual leaves room for another cartoon after it).
             minutesOf: (hit) => (hit && hit.entry && hit.entry.runtime) || null,
             // An episode as long as the video (give or take the credits), and clearly longer than the show's usual one:
@@ -977,10 +1003,18 @@ if (gotLock) app.whenReady().then(() => {
               // Once two of the show's files are recognised, the seasons they're in count a little extra.
               // (Stopped, or the sound couldn't be read: the cards already read in this video are kept.)
               let m = null;
-              try { m = await hear(src ? src.url : f, p.from, hearList, secs, seen.heard >= 2 ? seen.seasons : null, seen); } catch (e) { if (cardCancel) break; }
+              // (Its first part: not the opening before where this show's first title card usually is, once its cards have been found.)
+              const opening = p.part === 0 && !p.from && seen.cards >= 1 && seen.firstCard.length ? Math.min(...scan.usualMoments(seen.firstCard, 2)) - 2 : null;
+              // The seasons to favour: those the show's other files were heard in, and the one the file's name gives, when it
+              // gives one (then only the heard seasons next to it count). In a season 6 folder, three rough hearings of season 4
+              // episodes once favoured season 4, and "Toy Store of Doom", heard clearly in S06E20, was passed over; but ten
+              // MythBusters files heard in seasons 1 and 2 keep a plane-crash story in season 13 from drowning out season 1's.
+              const nearName = sn0 != null ? seen.seasons.filter((n) => Math.abs(n - sn0) <= 1) : seen.seasons;
+              const favour = sn0 != null ? (seen.heard >= 2 ? nearName.concat(sn0) : [sn0]) : seen.heard >= 2 ? seen.seasons : null;
+              try { m = await hear(src ? src.url : f, p.from, hearList, secs, favour, seen, opening); } catch (e) { if (cardCancel) break; }
               if (!m) continue;
               seen.heard++; seen.seasons.push(m.entry.season);
-              r.texts.push({ part: p.part, t: m.line ? m.line.t : Math.round(p.from), start: Math.round(p.from), texts: [], heard: { name: m.entry.name, key: m.entry.key, quote: m.line ? m.line.text : '', words: m.words, score: m.score, margin: m.margin, alts: m.alts || [] } });
+              r.texts.push({ part: p.part, t: m.line ? m.line.t : Math.round(p.from), start: Math.round(p.from), texts: [], heard: { name: m.entry.name, key: m.entry.key, quote: m.line ? m.line.text : '', words: m.words, score: m.score, margin: m.margin, titled: !!m.titled, alts: m.alts || [] } });
               send({ kind: 'found', path: f, index: i, total: files.length, t: m.line ? m.line.t : p.from, part: p.part, title: m.entry.name, heard: true });
             }
             if (lp.n === 1 && r.texts.some((x) => x.heard) && !foundParts.size) parts = 1; // one episode, heard
@@ -989,7 +1023,7 @@ if (gotLock) app.whenReady().then(() => {
           out[f] = { secs, parts, texts: r.texts, notTitle: usualOnScreen(seen) };
           // A loud start (the Nickelodeon logo before a SpongeBob episode): where it is and how much to turn it down,
           // for Rename Now. (Videos on this computer; about a second each.)
-          if (!src && !cardCancel) out[f].loudStart = await require('./loudstart').measure(f, secs).catch(() => null);
+          if (!src && !cardCancel) out[f].loudStart = await loud;
         } catch (e) {
           out[f] = { secs, error: String(e.message || e).slice(0, 200) };
         } finally {
