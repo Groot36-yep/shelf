@@ -222,8 +222,18 @@
       .replace(/\{[^}]*\}/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
-    // Release group at the end: "... x264-GROUP"
-    s = s.replace(/-[A-Za-z0-9]+$/, function (m) { return /\d{3,4}p/i.test(m) || /^-(dl|rip|ray|hd|e?\d{1,3}|s\d{1,2}e\d{1,3}|\d{1,2}x\d{2,3})$/i.test(m) ? m : ''; });
+    // Release group at the end ("... x264-GROUP", "... [h264]-RCVR"): only strip when the hyphen follows a
+    // dropped bracket tag (space before "-") or a release tag, year or episode number, so hyphenated titles
+    // ("Spider-Man", "X-Men", "Wall-E") stay whole.
+    s = s.replace(/(?:\s+|([^\s]+))-([A-Za-z0-9]+)$/, function (m, prev, grp) {
+      if (/\d{3,4}p/i.test(grp) || /^(dl|rip|ray|hd|e?\d{1,3}|s\d{1,2}e\d{1,3}|\d{1,2}x\d{2,3}|(19|20)\d{2})$/i.test(grp)) return m;
+      if (!prev) return '';
+      var w = prev.toLowerCase().replace(/[\[\]()]/g, '');
+      var isTag = JUNK_SET[w] || /^(x|h)\.?26[45]$/.test(w) || /^26[45]$/.test(w) ||
+        /^(19|20)\d{2}$/.test(w) || /^s\d{1,2}e\d{1,3}$/i.test(w) || /^\d{1,2}x\d{2,3}$/i.test(w) ||
+        /(2160|1080|720|576|480|360)[pi]$/.test(w) || /(ddp?|aac|ac3|eac3|dts|ma|flac)?[257]\.[01]$/.test(w);
+      return isTag ? prev : m;
+    });
 
     var result = {
       kind: 'unknown', title: '', year: null, season: null, episode: null, episodeEnd: null, episodeTitle: '',
