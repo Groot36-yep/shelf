@@ -40,6 +40,9 @@ parses('Breaking Bad - S05E14 - Ozymandias.mkv', { kind: 'episode', title: 'Brea
 parses('This.Is.Us.S01E01.1080p.WEB-DL.mkv', { title: 'This Is Us', country: null, source: 'WEB-DL', resolution: '1080p' });
 parses('Shameless (UK) - 1x01.mkv', { title: 'Shameless', country: 'GB', season: 1, episode: 1 });
 parses('The.Dark.Web.S01E01.mkv', { title: 'The Dark Web', source: null });
+parses('Breaking.Bad.Season.1.Episode.2.mkv', { kind: 'episode', title: 'Breaking Bad', season: 1, episode: 2 });
+parses('Toy.Story.2.1999.1080p.DDP5.1.mkv', { kind: 'movie', title: 'Toy Story 2', year: 1999, resolution: '1080p' });
+parses('Dune.Part.2.2024.2160p.WEB-DL.mkv', { kind: 'movie', title: 'Dune Part 2', year: 2024, resolution: '2160p', source: 'WEB-DL' });
 parses('show.s01e01e02.1080p.bluray.x264.mkv', { episode: 1, episodeEnd: 2, source: 'BluRay' });
 parses('Show.S03E09-E10.mkv', { episode: 9, episodeEnd: 10 });
 parses('The.Daily.Show.2024.01.15.Guest.Night.720p.WEB.h264.mkv', { kind: 'episode', title: 'The Daily Show', airdate: '2024-01-15', episodeTitle: 'Guest Night', source: 'WEB' });

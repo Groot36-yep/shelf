@@ -213,7 +213,9 @@
     // Normalise separators. Keep hyphens inside words (Spider-Man) but split "Show-S01E01".
     var s = base
       .replace(/[_]+/g, ' ')
-      .replace(/\.(?!\d\b)/g, ' ')          // dots become spaces, except decimals like "5.1"
+      .replace(/(\d)\.(?=\d\b)/g, '$1\x00')  // keep decimals like "5.1" or "7.1", not "Season.1" or "Story.2"
+      .replace(/\./g, ' ')
+      .replace(/\x00/g, '.')
       .replace(/\[[^\]]*\]/g, function (m) {  // drop [group] tags, but keep a [1999] year
         return /^\[(19|20)\d{2}\]$/.test(m) ? ' ' + m.slice(1, -1) + ' ' : ' ';
       })
