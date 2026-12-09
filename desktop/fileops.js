@@ -488,6 +488,16 @@ async function undo(journalPath) {
   for (const rec of j.done.slice().reverse()) {
     const { from, to } = rec;
     try {
+      if (rec.tagsOnly && rec.oldTags) {
+        // Only the song's old tags were left to put back (its name was already put back earlier).
+        if (!(await exists(from))) { kept++; continue; }
+        const old = Object.assign({}, rec.oldTags);
+        if (old.cover && old.cover.ref) old.cover = { mime: old.cover.mime, data: await fsp.readFile(path.join(journalPath + '.covers', String(old.cover.ref).replace(/[^0-9a-f]/g, ''))).catch(() => null) };
+        if (old.cover && !old.cover.data) delete old.cover;
+        await tags.writeTo(from, from, old);
+        undone++;
+        continue;
+      }
       if (rec.made) {
         // A cover picture Shelf saved in an album folder: removed if it's still what Shelf wrote.
         const st = inside(path.resolve(j.library), path.resolve(rec.made)) ? await fsp.stat(rec.made).catch(() => null) : null;
@@ -510,12 +520,16 @@ async function undo(journalPath) {
         await removeEmptyDirs(path.dirname(to), j.library);
         continue;
       }
+      let tagsFailed = false;
       if (rec.oldTags && (await exists(to))) {
-        // A song whose tags Shelf changed: its old tags (and cover) go back first.
-        const old = Object.assign({}, rec.oldTags);
-        if (old.cover && old.cover.ref) old.cover = { mime: old.cover.mime, data: await fsp.readFile(path.join(journalPath + '.covers', String(old.cover.ref).replace(/[^0-9a-f]/g, ''))).catch(() => null) };
-        if (old.cover && !old.cover.data) delete old.cover; // (its picture went missing: leave the cover as it is)
-        await tags.writeTo(to, to, old);
+        // A song whose tags Shelf changed: its old tags (and cover) go back first. If that fails, still
+        // move the file back to its old name and keep just the tag restore for Undo to try again.
+        try {
+          const old = Object.assign({}, rec.oldTags);
+          if (old.cover && old.cover.ref) old.cover = { mime: old.cover.mime, data: await fsp.readFile(path.join(journalPath + '.covers', String(old.cover.ref).replace(/[^0-9a-f]/g, ''))).catch(() => null) };
+          if (old.cover && !old.cover.data) delete old.cover; // (its picture went missing: leave the cover as it is)
+          await tags.writeTo(to, to, old);
+        } catch (e) { tagsFailed = true; }
       }
       if (rec.split) {
         // A piece Shelf cut: remove it only if it's still exactly what Shelf wrote. The original was never touched.
@@ -526,7 +540,10 @@ async function undo(journalPath) {
       }
       if (rec.caseOnly) {
         // Only the capital letters changed: change them back (if it's still the same file).
-        if (await sameFileOtherCase(path.resolve(to), path.resolve(from))) { await renameCase(to, from); restored.push(from); undone++; } else kept++;
+        if (await sameFileOtherCase(path.resolve(to), path.resolve(from))) {
+          await renameCase(to, from); restored.push(from); undone++;
+          if (tagsFailed) remaining.push({ from, to: from, tagsOnly: true, oldTags: rec.oldTags });
+        } else kept++;
         continue;
       }
       if (j.mode === 'move') {
@@ -535,16 +552,21 @@ async function undo(journalPath) {
           await moveNoOverwrite(to, from);
           restored.push(from);
           undone++;
+          if (tagsFailed) remaining.push({ from, to: from, tagsOnly: true, oldTags: rec.oldTags });
         } else kept++;
       } else {
-        const [a, b] = await Promise.all([fsp.stat(from, { bigint: true }), fsp.stat(to, { bigint: true })]);
+        const [a, b] = await Promise.all([
+          fsp.stat(from, { bigint: true }).catch(() => null),
+          fsp.stat(to, { bigint: true }).catch(() => null)
+        ]);
+        if (!a || !b) { kept++; continue; }
         const same = j.mode === 'link'
           ? a.ino !== 0n && a.ino === b.ino && a.dev === b.dev
           : a.size === b.size && Math.abs(Number(a.mtimeMs - b.mtimeMs)) < 2000;
         if (same) { await fsp.unlink(to); undone++; } else kept++;
       }
       await removeEmptyDirs(path.dirname(to), j.library);
-    } catch (e) { kept++; remaining.push(rec); }
+    } catch (e) { kept++; if (!e || e.code !== 'ENOENT') remaining.push(rec); }
   }
   if (remaining.length) {
     await writeJournal(journalPath, Object.assign({}, j, { done: remaining.reverse() }));

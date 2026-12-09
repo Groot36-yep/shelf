@@ -226,6 +226,24 @@ function ok(c, m) { if (c) pass++; else { fail++; console.log('FAIL', m); } }
     }
   }
 
+  // A copied file you deleted on purpose doesn't keep the Undo journal stuck forever.
+  {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shelf-undo-del-'));
+    const lib = path.join(root, 'Plex'); fs.mkdirSync(lib);
+    const a = path.join(root, 'Gone.mkv');
+    fs.writeFileSync(a, 'GONE');
+    const journal = path.join(root, 'j.json');
+    const { results } = await F.run(
+      [{ source: a, folder: ['Movies', 'Gone (2020)'], file: 'Gone (2020).mkv' }],
+      { library: lib, mode: 'copy', allowed: new Set([path.resolve(a)]), journalPath: journal }
+    );
+    fs.unlinkSync(results[0].to); // deleted on purpose before Undo
+    const u = await F.undo(journal);
+    ok(u.undone === 0 && u.kept === 1, 'deleted copy: counted as kept (' + JSON.stringify(u) + ')');
+    ok(!fs.existsSync(journal), 'deleted copy: journal is cleared instead of staying stuck');
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+
   console.log(`${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
 })();
