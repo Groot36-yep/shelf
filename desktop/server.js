@@ -20,12 +20,12 @@ const path = require('path');
 const posix = path.posix;
 const http = require('http');
 
-// Modern algorithms only (all supported by Ubuntu's OpenSSH). AES-GCM first: it is the fastest on
-// most PCs (the processor does the work).
+// Modern algorithms only (all supported by Ubuntu's OpenSSH). 256-bit AEAD (AES-256-GCM / ChaCha20-Poly1305)
+// first: strongest authenticated encryption and equally fast on hardware AES-NI / modern CPUs.
 const ALGORITHMS = {
-  kex: ['curve25519-sha256', 'curve25519-sha256@libssh.org', 'ecdh-sha2-nistp256', 'ecdh-sha2-nistp384', 'ecdh-sha2-nistp521',
-    'diffie-hellman-group-exchange-sha256', 'diffie-hellman-group16-sha512', 'diffie-hellman-group18-sha512', 'diffie-hellman-group14-sha256'],
-  cipher: ['aes128-gcm@openssh.com', 'aes256-gcm@openssh.com', 'chacha20-poly1305@openssh.com', 'aes128-ctr', 'aes192-ctr', 'aes256-ctr'],
+  kex: ['curve25519-sha256', 'curve25519-sha256@libssh.org', 'ecdh-sha2-nistp384', 'ecdh-sha2-nistp521', 'ecdh-sha2-nistp256',
+    'diffie-hellman-group16-sha512', 'diffie-hellman-group18-sha512', 'diffie-hellman-group-exchange-sha256', 'diffie-hellman-group14-sha256'],
+  cipher: ['aes256-gcm@openssh.com', 'chacha20-poly1305@openssh.com', 'aes128-gcm@openssh.com', 'aes256-ctr', 'aes192-ctr', 'aes128-ctr'],
   serverHostKey: ['ssh-ed25519', 'ecdsa-sha2-nistp256', 'ecdsa-sha2-nistp384', 'ecdsa-sha2-nistp521', 'rsa-sha2-512', 'rsa-sha2-256'],
   hmac: ['hmac-sha2-256-etm@openssh.com', 'hmac-sha2-512-etm@openssh.com', 'hmac-sha2-256', 'hmac-sha2-512'],
   compress: ['none']
@@ -45,6 +45,12 @@ const ALGORITHMS = {
 /** The fingerprint OpenSSH shows for a host key: "SHA256:…". */
 function fingerprint(key) {
   return 'SHA256:' + crypto.createHash('sha256').update(key).digest('base64').replace(/=+$/, '');
+}
+/** Constant-time comparison of two SHA-256 host-key fingerprints. */
+function sameFingerprint(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || !a || a.length !== b.length) return false;
+  const ba = Buffer.from(a, 'utf8'), bb = Buffer.from(b, 'utf8');
+  return ba.length === bb.length && crypto.timingSafeEqual(ba, bb);
 }
 function keyType(key) {
   try { const n = key.readUInt32BE(0); return key.slice(4, 4 + n).toString('latin1'); } catch (e) { return ''; }
@@ -79,6 +85,8 @@ function connect(o) {
     let seen = null, verdict = null, settled = false;
     const fail = (e) => { if (settled) return; settled = true; try { conn.end(); } catch (x) {} reject(e); };
     conn.on('ready', () => {
+      // Disable Nagle's algorithm so small SFTP ACKs and window adjustments go out immediately.
+      if (typeof conn.setNoDelay === 'function') conn.setNoDelay(true);
       conn.sftp((err, sftp) => {
         if (err) return fail(problem('NO_SFTP', 'The server doesn’t allow file transfers (SFTP) for this account.'));
         settled = true;
@@ -104,7 +112,7 @@ function connect(o) {
           seen = { fingerprint: fingerprint(key), keyType: TYPE_NAME[keyType(key)] || keyType(key) };
           if (o.probe) { verdict = 'unknown'; return false; }
           if (!o.pinned) { verdict = 'unknown'; return false; }
-          if (seen.fingerprint !== o.pinned) { verdict = 'changed'; return false; }
+          if (!sameFingerprint(seen.fingerprint, o.pinned)) { verdict = 'changed'; return false; }
           verdict = 'ok';
           return true;
         }
@@ -141,6 +149,7 @@ class Session {
     const out = [];
     let links = 0;
     for (const e of list) {
+      if (!e.filename || e.filename === '.' || e.filename === '..' || /[\/\0]/.test(e.filename)) continue;
       let a = e.attrs, link = false;
       if (a.isSymbolicLink()) {
         if (++links > 2000) continue;
@@ -200,14 +209,42 @@ class Session {
       });
     });
   }
+  /** Best SFTP chunk size (never exceeding server's max packet len, avoiding serial overflow tails) and pipeline depth. */
+  sftpTuning(kind) {
+    const t = this.tune || {};
+    const lim = kind === 'read' ? (this.sftp && this.sftp._maxReadLen) : (this.sftp && this.sftp._maxWriteLen);
+    const chunk = t.chunk || Math.min(256 * 1024, lim > 0 ? lim : 32768);
+    const inFlight = t.inFlight || Math.min(96, Math.max(32, Math.ceil((3 << 20) / chunk)));
+    return { chunk, inFlight };
+  }
+  /** True when the server accepts SSH exec with POSIX `dd` (used for high-speed raw encrypted streaming). */
+  async canExecStream() {
+    if (this._canExecStream !== undefined) return this._canExecStream;
+    try {
+      const r = await this.exec('command -v dd >/dev/null 2>&1 && echo SHELF_DD_OK', 256);
+      this._canExecStream = r.code === 0 && /SHELF_DD_OK/.test(r.out);
+    } catch (e) { this._canExecStream = false; }
+    return this._canExecStream;
+  }
   /** The server works out the file's SHA-256 itself (null if it can't run commands). */
   async sha256(file) {
     if (/[\n\r\0]/.test(file)) return null;
-    try {
-      const r = await this.exec('LC_ALL=C sha256sum -b -- ' + quote(file));
-      const m = /^\\?([0-9a-f]{64})\b/.exec(r.out);
-      return r.code === 0 && m ? m[1] : null;
-    } catch (e) { return null; }
+    const q = quote(file);
+    const cmds = [
+      'LC_ALL=C sha256sum -b -- ' + q,
+      'LC_ALL=C shasum -a 256 -b -- ' + q,
+      'LC_ALL=C openssl dgst -sha256 -r -- ' + q
+    ];
+    const start = this._shaCmd || 0;
+    for (let i = start; i < cmds.length; i++) {
+      try {
+        const r = await this.exec(cmds[i]);
+        const m = /^\\?([0-9a-f]{64})\b/i.exec(r.out.trim());
+        if (r.code === 0 && m) { this._shaCmd = i; return m[1].toLowerCase(); }
+        if (r.code !== 127) return null; // command ran but failed (e.g. file missing)
+      } catch (e) { return null; }
+    }
+    return null;
   }
   async rename(from, to, replace) {
     if (replace) {
@@ -231,13 +268,27 @@ class Session {
     if (!st || !st.isFile() || st.size > (max || 1 << 20)) return null;
     return this.p((cb) => this.sftp.readFile(f, cb));
   }
-  /** Copy a file from the server to this PC (many pieces in flight at once), checked by size. */
-  async download(remote, local, onBytes) {
+  /** Copy a file from the server to this PC (many pieces in flight at once), checked by size (and SHA-256 if verify). */
+  async download(remote, local, onBytes, opts) {
     const st = await this.stat(remote);
     if (!st || !st.isFile()) throw problem('LOST', 'That file isn’t on the server any more.');
-    await this.p((cb) => this.sftp.fastGet(remote, local, { concurrency: 24, chunkSize: 128 * 1024, step: (got) => { if (onBytes) onBytes(got, st.size); } }, cb));
+    const { chunk, inFlight } = this.sftpTuning('read');
+    const wantSha = !!(opts && opts.verify);
+    const remoteShaP = wantSha ? this.sha256(remote) : Promise.resolve(null);
+    await this.p((cb) => this.sftp.fastGet(remote, local, { concurrency: inFlight, chunkSize: chunk, step: (got) => { if (onBytes) onBytes(got, st.size); } }, cb));
     const mine = await fsp.stat(local);
     if (mine.size !== st.size) throw problem('LOST', 'The file didn’t arrive complete.');
+    if (wantSha) {
+      const theirs = await remoteShaP;
+      if (theirs) {
+        const h = crypto.createHash('sha256');
+        await new Promise((resolve, reject) => {
+          const rs = fs.createReadStream(local, { highWaterMark: 4 << 20 });
+          rs.on('data', (d) => h.update(d)); rs.on('error', reject); rs.on('end', resolve);
+        });
+        if (h.digest('hex') !== theirs) { await fsp.rm(local, { force: true }).catch(() => {}); throw problem('BAD_COPY', 'The copy on this PC didn’t match the server’s.'); }
+      }
+    }
     return st.size;
   }
 
@@ -256,7 +307,8 @@ class Session {
     const old = await this.stat(part);
     // Picking up where a send stopped: up to a window of pieces were still on their way then, and a later one may
     // have arrived while an earlier one didn't (a gap the size wouldn't show). So it backs up past all of them.
-    const t = this.tune || {}, chunk = t.chunk || 128 * 1024, back = (t.inFlight || 24) * chunk + chunk;
+    const { chunk, inFlight } = this.sftpTuning('write');
+    const back = Math.max(inFlight * chunk + chunk, o.resumeBack || 0);
     let offset = old && old.isFile() && old.size <= size ? Math.max(0, Math.floor((old.size - back) / chunk) * chunk) : 0;
     const hash = crypto.createHash('sha256');
     const fh = await fsp.open(local, 'r');
@@ -264,7 +316,7 @@ class Session {
     try {
       // What was already sent still counts towards the checksum.
       if (offset) {
-        const buf = Buffer.allocUnsafe(1 << 20);
+        const buf = Buffer.allocUnsafe(4 << 20);
         for (let pos = 0; pos < offset;) {
           const { bytesRead } = await fh.read(buf, 0, Math.min(buf.length, offset - pos), pos);
           if (!bytesRead) break;
@@ -272,8 +324,14 @@ class Session {
         }
         if (o.onBytes) o.onBytes(offset, true);
       }
-      handle = await this.p((cb) => this.sftp.open(part, offset ? 'r+' : 'w', cb));
-      await this._pump(fh, handle, offset, size, hash, o);
+      // Fresh large upload when the server supports raw SSH exec streaming: bypasses SFTP packet framing (~1.5x faster).
+      const useExec = !offset && size >= (4 << 20) && !this.tune && !/[\n\r\0]/.test(part) && await this.canExecStream();
+      if (useExec) {
+        await this._execUpload(fh, part, size, hash, o);
+      } else {
+        handle = await this.p((cb) => this.sftp.open(part, offset ? 'r+' : 'w', cb));
+        await this._pump(fh, handle, offset, size, hash, o);
+      }
     } finally {
       await fh.close().catch(() => {});
       if (handle) await this.p((cb) => this.sftp.close(handle, cb)).catch(() => {});
@@ -300,13 +358,79 @@ class Session {
     await this.rename(part, remote, !!o.replace);
     return checked;
   }
-  // Many writes in flight at once (the network is never waiting on the disk or the other way round).
+  // Raw encrypted SSH channel streaming via POSIX dd (no per-chunk SFTP packet/ACK overhead).
+  _execUpload(fh, part, size, hash, o) {
+    const READ = 4 * 1024 * 1024, stall = this.stallMs || 60000;
+    return new Promise((resolve, reject) => {
+      if (this.closed) return reject(problem('LOST', 'The connection to the server dropped.'));
+      this.conn.exec('dd of=' + quote(part) + ' bs=1M', (err, stream) => {
+        if (err) return reject(err);
+        let pos = 0, failed = false, ended = false, code = null, moved = Date.now(), draining = false, reading = false;
+        let nextBuf = null, nextEnd = 0, readPos = 0;
+        const watch = setInterval(() => { if (!ended && Date.now() - moved > stall) fail(problem('LOST', 'The connection stopped moving.')); }, Math.min(5000, stall / 3));
+        const fail = (e) => {
+          if (failed) return;
+          failed = true; clearInterval(watch);
+          try { stream.destroy(); } catch (_) {}
+          reject(e);
+        };
+        stream.stderr.on('data', () => {});
+        stream.on('data', () => {});
+        stream.on('exit', (c) => { code = c; });
+        stream.on('error', fail);
+        stream.on('close', () => {
+          ended = true; clearInterval(watch);
+          if (failed) return;
+          if (o.stopped && o.stopped()) return reject(problem('STOPPED', 'Stopped'));
+          if (code !== null && code !== 0) return reject(problem('LOST', 'The server couldn’t finish writing the file.'));
+          if (pos < size) return reject(problem('LOST', 'The connection to the server dropped.'));
+          resolve();
+        });
+        const startRead = () => {
+          if (reading || nextBuf || readPos >= size || failed) return;
+          reading = true;
+          const at = readPos, want = Math.min(READ, size - at);
+          readPos += want;
+          const b = Buffer.allocUnsafe(want);
+          fh.read(b, 0, want, at).then(({ bytesRead }) => {
+            reading = false;
+            if (failed) return;
+            if (!bytesRead) return fail(problem('LOST', 'This file got shorter while it was being sent.'));
+            nextBuf = b; nextEnd = bytesRead;
+            if (!draining) push();
+          }, fail);
+        };
+        const push = () => {
+          if (failed || draining) return;
+          if (o.stopped && o.stopped()) return fail(problem('STOPPED', 'Stopped'));
+          while (pos < size) {
+            if (!nextBuf) { startRead(); return; }
+            const b = nextEnd === nextBuf.length ? nextBuf : nextBuf.subarray(0, nextEnd);
+            nextBuf = null; nextEnd = 0;
+            hash.update(b);
+            pos += b.length;
+            moved = Date.now();
+            const ok = stream.write(b);
+            if (o.onBytes) o.onBytes(b.length);
+            startRead();
+            if (!ok) { draining = true; return; }
+          }
+          stream.end();
+        };
+        stream.on('drain', () => { draining = false; moved = Date.now(); push(); });
+        startRead();
+      });
+    });
+  }
+  // Many writes in flight at once (double-buffered disk read-ahead so the network never waits on the disk).
   _pump(fh, handle, offset, size, hash, o) {
-    const t = this.tune || {}; // (for measuring other settings)
-    const CHUNK = t.chunk || 128 * 1024, READ = 4 * 1024 * 1024, MAX_IN_FLIGHT = t.inFlight || 24;
+    const { chunk: CHUNK, inFlight: MAX_IN_FLIGHT } = this.sftpTuning('write');
+    const READ = 4 * 1024 * 1024;
     const sftp = this.sftp;
     return new Promise((resolve, reject) => {
-      let pos = offset, inFlight = 0, failed = false, reading = false, buf = null, bufPos = 0, bufEnd = 0;
+      let pos = offset, inFlight = 0, failed = false;
+      let buf = null, bufPos = 0, bufEnd = 0;
+      let nextBuf = null, nextEnd = 0, reading = false, readPos = offset;
       // A connection that stops moving (nothing written for a minute, though it never closed) is given up on, so
       // the send reconnects and picks up again instead of waiting forever.
       let moved = Date.now();
@@ -315,15 +439,16 @@ class Session {
       const done = () => { if (!failed && pos >= size && inFlight === 0) { clearInterval(watch); resolve(); } };
       const fail = (e) => { if (!failed) { failed = true; clearInterval(watch); reject(e); } };
       const fill = () => {
-        if (reading || failed) return;
+        if (reading || nextBuf || readPos >= size || failed) return;
         reading = true;
-        const want = Math.min(READ, size - pos);
+        const at = readPos, want = Math.min(READ, size - at);
+        readPos += want;
         const b = Buffer.allocUnsafe(want);
-        fh.read(b, 0, want, pos).then(({ bytesRead }) => {
+        fh.read(b, 0, want, at).then(({ bytesRead }) => {
           reading = false;
+          if (failed) return;
           if (!bytesRead) return fail(problem('LOST', 'This file got shorter while it was being sent.'));
-          buf = b; bufPos = 0; bufEnd = bytesRead;
-          hash.update(b.subarray(0, bytesRead));
+          nextBuf = b; nextEnd = bytesRead;
           pump();
         }, (e) => { reading = false; fail(e); });
       };
@@ -331,7 +456,16 @@ class Session {
         if (failed) return;
         if (o.stopped && o.stopped()) return fail(problem('STOPPED', 'Stopped'));
         while (inFlight < MAX_IN_FLIGHT && pos < size) {
-          if (!buf || bufPos >= bufEnd) { buf = null; return fill(); }
+          if (!buf || bufPos >= bufEnd) {
+            if (nextBuf) {
+              buf = nextBuf; bufPos = 0; bufEnd = nextEnd; nextBuf = null; nextEnd = 0;
+              hash.update(buf.subarray(0, bufEnd));
+              fill();
+            } else {
+              fill();
+              return;
+            }
+          }
           const len = Math.min(CHUNK, bufEnd - bufPos);
           const at = pos, slice = buf, from = bufPos;
           pos += len; bufPos += len; inFlight++;
@@ -345,7 +479,7 @@ class Session {
         done();
       };
       if (size === offset) { clearInterval(watch); return resolve(); }
-      pump();
+      fill();
     });
   }
 
@@ -512,4 +646,4 @@ function parseFileZilla(xml) {
   return out.filter((s) => { const k = s.host + ':' + s.port + ':' + s.user; if (seen.has(k)) return false; seen.add(k); return true; });
 }
 
-module.exports = { connect, fingerprint, remoteFor, cleanRoot, ed25519Pair, makeKey, installKey, removeKey, findPlexToken, plexLibraries, plexRefresh, parseFileZilla, quote, ALGORITHMS, problem, friendly };
+module.exports = { connect, fingerprint, sameFingerprint, remoteFor, cleanRoot, ed25519Pair, makeKey, installKey, removeKey, findPlexToken, plexLibraries, plexRefresh, parseFileZilla, quote, ALGORITHMS, problem, friendly };

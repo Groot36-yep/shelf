@@ -77,10 +77,22 @@
       .then(function (r) { clearTimeout(timer); return r; }, function (err) { clearTimeout(timer); throw err; });
   }
 
-  function getJSON(url, headers) {
-    var hit = cacheGet(url);
-    if (hit !== undefined) return Promise.resolve(hit);
-    if (inflight[url]) return inflight[url];
+  function authTag(headers) {
+    var a = headers && headers.Authorization;
+    if (!a) return '';
+    // Non-secret FNV-1a fingerprint so different Bearer tokens never collide in cache without storing the token itself.
+    var h = 2166136261;
+    for (var i = 0; i < a.length; i++) { h ^= a.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return '#' + (h >>> 0).toString(36);
+  }
+
+  function getJSON(url, headers, noCache) {
+    var key = url + authTag(headers);
+    if (!noCache) {
+      var hit = cacheGet(key);
+      if (hit !== undefined) return Promise.resolve(hit);
+      if (inflight[key]) return inflight[key];
+    }
     var host = url.split('/')[2];
     var p = (function attempt(n) {
       return slot(host).then(function (release) {
@@ -90,15 +102,17 @@
         if (r.status === 404) return null;
         if (r.status === 401) { var e = new Error(serviceName(host) + ' rejected the key. Check it in Settings.'); e.code = 'auth'; e.host = host; throw e; }
         if (r.status >= 400 || !r.json) { var e2 = new Error('Lookup failed (error ' + r.status + '). Try again in a moment.'); e2.code = 'server'; throw e2; }
-        cachePut(url, r.json);
+        if (!noCache) cachePut(key, r.json);
         return r.json;
       }, function (err) {
         if (n < 1) return wait(1000).then(function () { return attempt(n + 1); }); // one retry for a blip
         throw friendlyNetworkError(host, err);
       });
     })(0);
-    inflight[url] = p;
-    p.then(function () { delete inflight[url]; }, function () { delete inflight[url]; });
+    if (!noCache) {
+      inflight[key] = p;
+      p.then(function () { delete inflight[key]; }, function () { delete inflight[key]; });
+    }
     return p;
   }
 
@@ -147,7 +161,7 @@
   // third of w342's pixels to download and keep decoded in memory.
   var TMDB_IMG = 'https://image.tmdb.org/t/p/w185';
 
-  function tmdbRequest(path, params, key) {
+  function tmdbRequest(path, params, key, noCache) {
     key = (key || '').trim();
     var qs = Object.keys(params).filter(function (k) { return params[k] !== undefined && params[k] !== null && params[k] !== ''; })
       .map(function (k) { return encodeURIComponent(k) + '=' + encodeURIComponent(params[k]); });
@@ -155,7 +169,7 @@
     // A "Read Access Token" is a long JWT (starts with eyJ); the short one is the v3 API key.
     if (key.indexOf('eyJ') === 0) headers.Authorization = 'Bearer ' + key;
     else qs.push('api_key=' + encodeURIComponent(key));
-    return getJSON(TMDB + path + '?' + qs.join('&'), headers);
+    return getJSON(TMDB + path + '?' + qs.join('&'), headers, noCache);
   }
 
   function tmdbToCandidate(m) {
@@ -214,7 +228,7 @@
   function byId(list) { (list || []).forEach(function (c) { c.byId = true; }); return list || []; }
 
   function testTmdbKey(key) {
-    return tmdbRequest('/configuration', {}, key).then(function () { return true; });
+    return tmdbRequest('/configuration', {}, key, true).then(function () { return true; });
   }
 
   // ---------- TVmaze ----------

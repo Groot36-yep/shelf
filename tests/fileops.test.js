@@ -146,6 +146,104 @@ function ok(c, m) { if (c) pass++; else { fail++; console.log('FAIL', m); } }
     fs.rmSync(root, { recursive: true, force: true });
   }
 
+  // If moving a locked file creates a hard link and then unlink(from) fails (EBUSY on Windows),
+  // moveNoOverwrite removes the new link and surfaces the real error instead of reporting EEXIST.
+  {
+    const fsp = fs.promises;
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shelf-lock-'));
+    const lib = path.join(root, 'Plex'); fs.mkdirSync(lib);
+    const src = path.join(root, 'Locked.mkv');
+    fs.writeFileSync(src, 'LOCKED');
+    const dest = path.join(lib, 'Movies', 'Locked (2020)', 'Locked (2020).mkv');
+    const origUnlink = fsp.unlink;
+    fsp.unlink = async (p, ...rest) => {
+      if (path.resolve(String(p)) === path.resolve(src)) {
+        const err = new Error('resource busy or locked'); err.code = 'EBUSY'; throw err;
+      }
+      return origUnlink.call(fsp, p, ...rest);
+    };
+    try {
+      const { results } = await F.run(
+        [{ source: src, folder: ['Movies', 'Locked (2020)'], file: 'Locked (2020).mkv' }],
+        { library: lib, mode: 'move', allowed: new Set([path.resolve(src)]), journalPath: path.join(root, 'j.json') }
+      );
+      ok(!results[0].ok && /busy|locked/i.test(results[0].error || ''), 'locked move: reports EBUSY instead of already exists (' + JSON.stringify(results[0]) + ')');
+      ok(!fs.existsSync(dest), 'locked move: cleans up the orphaned hard link at destination');
+      ok(fs.existsSync(src) && fs.readFileSync(src, 'utf8') === 'LOCKED', 'locked move: original stays intact');
+    } finally {
+      fsp.unlink = origUnlink;
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  // sameFileOtherCase never treats synthetic zero inodes (ino === 0n on some FUSE/SMB mounts) as equal.
+  {
+    const fsp = fs.promises;
+    const origStat = fsp.stat;
+    fsp.stat = async () => ({ ino: 0n, dev: 1n });
+    try {
+      ok(!(await F.sameFileOtherCase('/mnt/share/movie.mkv', '/mnt/share/Movie.mkv')), 'sameInode: synthetic 0n inode is never treated as the same file');
+    } finally {
+      fsp.stat = origStat;
+    }
+  }
+
+  // Partial undo failure (e.g. a file temporarily locked) retains only the failed entry in the journal so Undo can be retried.
+  {
+    const fsp = fs.promises;
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shelf-undo-keep-'));
+    const lib = path.join(root, 'Plex'); fs.mkdirSync(lib);
+    const a = path.join(root, 'A.mkv'), b = path.join(root, 'B.mkv');
+    fs.writeFileSync(a, 'AAA'); fs.writeFileSync(b, 'BBB');
+    const journal = path.join(root, 'j.json');
+    const { results } = await F.run([
+      { source: a, folder: ['Movies', 'A (2020)'], file: 'A (2020).mkv' },
+      { source: b, folder: ['Movies', 'B (2020)'], file: 'B (2020).mkv' }
+    ], { library: lib, mode: 'move', allowed: new Set([path.resolve(a), path.resolve(b)]), journalPath: journal });
+    ok(results.every((r) => r.ok), 'partial undo setup: both moved');
+    const toA = results[0].to;
+    const origUnlink = fsp.unlink;
+    let blockA = true;
+    fsp.unlink = async (p, ...rest) => {
+      if (blockA && path.resolve(String(p)) === path.resolve(toA)) {
+        const err = new Error('busy'); err.code = 'EBUSY'; throw err;
+      }
+      return origUnlink.call(fsp, p, ...rest);
+    };
+    try {
+      const u1 = await F.undo(journal);
+      ok(u1.undone === 1 && u1.kept === 1, 'partial undo: undone 1, kept 1 (' + JSON.stringify(u1) + ')');
+      ok(fs.existsSync(b) && !fs.existsSync(a) && fs.existsSync(toA), 'partial undo: B restored, locked A stayed at destination');
+      const left = await F.readJournal(journal);
+      ok(left && left.done.length === 1 && path.resolve(left.done[0].to) === path.resolve(toA), 'partial undo: journal retains only the un-undone record');
+      blockA = false;
+      const u2 = await F.undo(journal);
+      ok(u2.undone === 1 && u2.kept === 0 && fs.existsSync(a) && !fs.existsSync(toA), 'partial undo retry: A restored once lock clears');
+      ok(!fs.existsSync(journal), 'partial undo retry: journal removed once everything is undone');
+    } finally {
+      fsp.unlink = origUnlink;
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  // A copied file you deleted on purpose doesn't keep the Undo journal stuck forever.
+  {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shelf-undo-del-'));
+    const lib = path.join(root, 'Plex'); fs.mkdirSync(lib);
+    const a = path.join(root, 'Gone.mkv');
+    fs.writeFileSync(a, 'GONE');
+    const journal = path.join(root, 'j.json');
+    const { results } = await F.run(
+      [{ source: a, folder: ['Movies', 'Gone (2020)'], file: 'Gone (2020).mkv' }],
+      { library: lib, mode: 'copy', allowed: new Set([path.resolve(a)]), journalPath: journal }
+    );
+    fs.unlinkSync(results[0].to); // deleted on purpose before Undo
+    const u = await F.undo(journal);
+    ok(u.undone === 0 && u.kept === 1, 'deleted copy: counted as kept (' + JSON.stringify(u) + ')');
+    ok(!fs.existsSync(journal), 'deleted copy: journal is cleared instead of staying stuck');
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+
   console.log(`${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
 })();

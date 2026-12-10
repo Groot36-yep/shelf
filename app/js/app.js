@@ -172,11 +172,15 @@
   }
   on('activityStop', 'click', function () { var top = jobs.filter(function (j) { return j.shown; }).pop(); if (top && top.stop) { top.stop(); top.stop = null; syncActivity(); } });
   // Heavier work: show what's happening first (it gets painted), then do it.
+  function workErr(e) { toast('Something went wrong: ' + ((e && e.message) || e)); }
   function work(label, fn) {
     var job = busy(label);
-    return new Promise(function (resolve) {
+    return new Promise(function (resolve, reject) {
       requestAnimationFrame(function () { setTimeout(function () {
-        Promise.resolve().then(fn).then(resolve, function (e) { toast('Something went wrong: ' + (e && e.message || e)); resolve(); }).then(job.done);
+        Promise.resolve().then(fn).then(
+          function (v) { job.done(); resolve(v); },
+          function (e) { job.done(); reject(e); }
+        );
       }, 0); });
     });
   }
@@ -582,7 +586,8 @@
       var heldFor = function (i) { var h = {}; Object.keys(heldBy).forEach(function (k) { if (heldBy[k] !== i) h[k] = 1; }); return h; };
       first = first.map(function (r, gi) {
         var i = group[gi];
-        if (!r || !/long enough for \d+ episodes/.test(r.note || '') || !Object.keys(heldFor(i)).length) return r;
+        var guessed = r && !r.sure && (r.how === 'card' || r.how === 'heard') && r.entries && r.entries.some(function (e) { return e.card == null; });
+        if (!r || (!guessed && !/long enough for \d+ episodes/.test(r.note || '')) || !Object.keys(heldFor(i)).length) return r;
         return P.resolveEpisode(i.parsed, list, fileCtxOf(i, { held: heldFor(i) }));
       });
       var read = first.filter(function (r) { return r && (r.how === 'card' || r.how === 'heard'); }), off = read.filter(P.nameWasOff).length;
@@ -1089,7 +1094,7 @@
     else if (e.key === 'Enter' || e.key === 'y') { e.preventDefault(); var b = card.querySelector('.rv-right, .rv-acts .pill-primary'); if (b) b.click(); }
     else if (e.key === 'f' || e.key === 'F') { e.preventDefault(); var v = itemById(card.dataset.id); if (v && canLook(v)) rvFix(v); }
   });
-  function setNumbering(c, mode) { numbering[showIdKey(c)] = mode; work('Working out the episodes…', function () { return resolveShow(c); }).then(render); }
+  function setNumbering(c, mode) { numbering[showIdKey(c)] = mode; work('Working out the episodes…', function () { return resolveShow(c); }).then(render, workErr); }
 
   // ---------- Shows on the left: pick one to see just its files ----------
   function renderShows() {
@@ -1985,7 +1990,7 @@
     if (!changed) return false;
     showChoices = Object.assign({}, step.snap.showChoices);
     var list = Object.keys(shows).map(function (k) { return shows[k]; });
-    work('Putting it back…', function () { return Promise.all(list.map(resolveShow)); }).then(render);
+    work('Putting it back…', function () { return Promise.all(list.map(resolveShow)); }).then(render, workErr);
     render();
     toast('Undone: ' + step.label + '.');
     return true;
@@ -2299,7 +2304,22 @@
   function needsCloserLook(v) {
     if (!v.fullPath || !canLook(v) || v.manualEp || v.confirmed || v.split || v.status === 'done') return false;
     var how = v.episode ? v.episode.how : '';
-    if (how === 'card' || how === 'heard' || how === 'title' || how === 'date' || how === 'manual') return !v.episode.sure && needsReview(v) && how !== 'title';
+    if (how === 'title' || how === 'date' || how === 'manual') return false;
+    if (how === 'heard') {
+      if (v.episode.sure || !needsReview(v)) return false;
+      var hs = v.episode.entries || [];
+      if (hs.length && (!v.cardParts || hs.length >= v.cardParts)) return false;
+      return true;
+    }
+    if (how === 'card') {
+      if (v.episode.sure || !needsReview(v)) return false;
+      // Never skip Deep Scan on an unclear split (needsSplit with !clear means at least one card was read weakly).
+      if (v.episode.needsSplit) return true;
+      var es = v.episode.entries || [];
+      // Every part already has a card read (only asking due to season mismatch, e.g. release numbered S08 vs TMDB S07).
+      if (es.length && es.every(function (e) { return e.card != null; }) && (!v.cardParts || es.length >= v.cardParts || v.episode.season !== v.parsed.season)) return false;
+      return true;
+    }
     return true;
   }
   function readCardsOf(files, deepNext, opt) {
@@ -2334,7 +2354,7 @@
         var r = p.result || {};
         if (r.secs) it.minutes = r.secs / 60;
         if (r.texts) { it.cards = r.texts; it.cardParts = r.parts; read++; }
-        if (r.texts) it.loudStart = r.loudStart || null;
+        if (r.texts && r.loudStart !== undefined) it.loudStart = r.loudStart || null;
         // The show's usual words on screen, as learned so far (the latest know the most): all its videos' readings are
         // judged again without them, so a credit read as a title earlier in this scan doesn't come back.
         if (Array.isArray(r.notTitle) && current(it)) notTitles[showIdKey(current(it))] = r.notTitle.filter(function (w) { return typeof w === 'string'; }).slice(0, 200);
@@ -2934,7 +2954,7 @@
       var es = ep.entries || [];
       return { kind: 'apart', title: 'This file holds ' + es.length + ' separate episodes',
         text: joinAnd(names(es)) + ' aren’t next to each other in the episode list, so Plex needs a separate file for each. Shelf can split it for you, without re-encoding.',
-        actions: (canLook(v) ? [{ label: 'Split into ' + es.length + ' Files', run: function () { return work('Finding where to split…', function () { return autoSplit(v, es); }); } }] : []).concat(look) };
+        actions: (canLook(v) ? [{ label: 'Split into ' + es.length + ' Files', run: function () { return work('Finding where to split…', function () { return autoSplit(v, es); }).catch(workErr); } }] : []).concat(look) };
     }
     if (!item.epBlock) return null;
     var note = item.epProblem || '';
@@ -3050,7 +3070,7 @@
     v.manualEp = { season: first.season, number: first.number, end: inRow(srt) && last.number > first.number ? last.number : null, name: P.joinNames(clean), entries: clean };
     v.split = null; v.confirmed = true;
     var c = current(v);
-    return (c ? work('Updating the name…', function () { return resolveShow(c); }).then(render) : Promise.resolve()).then(function () { if (msg) toast(msg); });
+    return (c ? work('Updating the name…', function () { return resolveShow(c); }).then(render, workErr) : Promise.resolve()).then(function () { if (msg) toast(msg); });
   }
   // The episode listed after this one (for "Two Episodes").
   function nextEntry(list, e) {
@@ -3199,7 +3219,7 @@
             v.marks = marks; v.secs = secs || v.secs; v.manualEp = null; v.split = null; v._cardsFor = null;
             // ...and teach Shelf where this show's cards are, for its other videos.
             if (v.fullPath && native.learnMarks && c) native.learnMarks(c.title, v.fullPath, (marks || []).map(function (m) { return m.t; })).catch(function () {});
-            work('Updating the episodes…', function () { return resolveShow(c); }).then(render);
+            work('Updating the episodes…', function () { return resolveShow(c); }).then(render, workErr);
           },
           mode: v.split || wantSplit || (v.episode && v.episode.needsSplit) ? 'split' : 'one',
           existing: v.split ? { pieces: v.split.pieces } : null,
@@ -3217,7 +3237,7 @@
               v.confirmed = true;
               toast('Saved: ' + nameFor(v, es));
             }
-            work('Updating the name…', function () { return resolveShow(c); }).then(render);
+            work('Updating the name…', function () { return resolveShow(c); }).then(render, workErr);
           }
         });
       });
@@ -3228,7 +3248,7 @@
   on('splitNow', 'click', function () {
     var item = itemById(selectedId); if (!item) return;
     var v = linkedVideo(item) || item;
-    work('Finding where to split…', function () { return autoSplit(v, episodeRows(v, item)); });
+    work('Finding where to split…', function () { return autoSplit(v, episodeRows(v, item)); }).catch(workErr);
   });
   on('splitByHand', 'click', function () {
     var item = itemById(selectedId); if (!item) return;
@@ -3555,5 +3575,5 @@
     scheduleRender();
     return true;
   }
-  window.Shelf = { tv: tvShows, busy: busy, addFiles: addFiles, items: function () { return items; }, selected: function () { return itemById(selectedId); }, swapFile: swapFile, setTheme: setTheme, fakeWindows: fakeWindows, _resolveAll: resolveAll, toast: toast, refresh: scheduleRender, serverChanged: serverChanged, checkUndo: checkUndo, music: music };
+  window.Shelf = { tv: tvShows, busy: busy, addFiles: addFiles, items: function () { return items; }, selected: function () { return itemById(selectedId); }, swapFile: swapFile, setTheme: setTheme, fakeWindows: fakeWindows, _resolveAll: resolveAll, _work: work, _fixPlexOrder: fixPlexOrder, toast: toast, refresh: scheduleRender, serverChanged: serverChanged, checkUndo: checkUndo, music: music };
 })();

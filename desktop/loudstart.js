@@ -74,8 +74,8 @@ async function measure(file, secs) {
   // The episode's own loudness: a few minutes from a little way in (past any opening).
   const from = d ? Math.min(120, d * 0.15) : 90, len = d ? Math.min(240, Math.max(60, d - from - 30)) : 240;
   const [head, bodyLog] = await Promise.all([
-    ffmpeg(['-loglevel', 'info', '-t', String(LOOK_SECS), '-i', file, '-map', '0:a:0', '-af', 'ebur128', '-f', 'null', '-'], 120000),
-    ffmpeg(['-loglevel', 'info', '-ss', String(from), '-t', String(len), '-i', file, '-map', '0:a:0', '-af', 'ebur128', '-f', 'null', '-'], 240000)
+    ffmpeg(['-loglevel', 'info', '-protocol_whitelist', 'file', '-t', String(LOOK_SECS), '-i', file, '-map', '0:a:0', '-af', 'ebur128', '-f', 'null', '-'], 120000),
+    ffmpeg(['-loglevel', 'info', '-protocol_whitelist', 'file', '-ss', String(from), '-t', String(len), '-i', file, '-map', '0:a:0', '-af', 'ebur128', '-f', 'null', '-'], 240000)
   ]);
   return findLoudStart(readings(head), integrated(bodyLog));
 }
@@ -83,7 +83,7 @@ async function measure(file, secs) {
 // The sound tracks' kind and quality: each track read once without decoding it (a second or two), so its real
 // size gives its bit rate (Matroska files don't state one).
 async function audioOf(file) {
-  const log = await ffmpeg(['-loglevel', 'info', '-i', file, '-map', '0:a', '-c', 'copy', '-f', 'null', '-'], 300000);
+  const log = await ffmpeg(['-loglevel', 'info', '-protocol_whitelist', 'file', '-i', file, '-map', '0:a', '-c', 'copy', '-f', 'null', '-'], 300000);
   const codecs = [...log.matchAll(/Stream #0:\d+[^\n]*?: Audio: (\w+)/g)].map((m) => m[1]);
   const dur = /Duration: (\d+):(\d+):([\d.]+)/.exec(log), secs = dur ? +dur[1] * 3600 + +dur[2] * 60 + +dur[3] : 0;
   const size = /audio:\s*([\d.]+)\s*(k|M)i?B/i.exec(log), bytes = size ? +size[1] * (size[2].toLowerCase() === 'm' ? 1048576 : 1024) : 0;

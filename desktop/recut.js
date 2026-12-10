@@ -38,7 +38,7 @@ function ffmpeg(args, timeoutMs) {
 // How long the picture is (copied through, not decoded): a subtitle track can run on past it (1.3 s in one SpongeBob
 // piece), and the container's length then says more than there is to see.
 async function videoLen(file) {
-  const log = await ffmpeg(['-loglevel', 'info', '-i', file, '-map', '0:v:0', '-c', 'copy', '-f', 'null', '-'], 300000);
+  const log = await ffmpeg(['-loglevel', 'info', '-protocol_whitelist', 'file', '-i', file, '-map', '0:v:0', '-c', 'copy', '-f', 'null', '-'], 300000);
   const all = [...log.matchAll(/time=(\d+):(\d+):([\d.]+)/g)];
   const m = all[all.length - 1];
   return m ? +m[1] * 3600 + +m[2] * 60 + +m[3] : probe.duration(file);
@@ -100,7 +100,7 @@ async function fix(before, after, at, beforeOut, afterOut) {
     // (Each as long as its picture: the second starts right where the first one's picture ends.)
     await fsp.writeFile(list, q(before) + '\nduration ' + lenB.toFixed(3) + '\n' + q(head) + '\n');
     const joined = path.join(tmp, 'joined' + ext);
-    await ffmpeg(['-loglevel', 'error', '-f', 'concat', '-safe', '0', '-i', list, '-map', '0', '-c', 'copy', '-map_metadata', '0', joined], 900000);
+    await ffmpeg(['-loglevel', 'error', '-f', 'concat', '-safe', '0', '-protocol_whitelist', 'file', '-i', list, '-map', '0', '-c', 'copy', '-map_metadata', '0', joined], 900000);
     // The later piece from its card on.
     const rest = path.join(tmp, 'rest' + ext);
     await split.writePiece(after, at, lenA, rest);

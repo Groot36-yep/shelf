@@ -249,7 +249,7 @@
       if (w.code === 'NO_LOGIN' || w.code === 'AUTH' || /^HOST_/.test(w.code)) { sheet.close(); toast(w.text); if (window.ShelfSend) window.ShelfSend.open(); return; }
       // Stay where you were and say why the folder you asked for won't open.
       p.error = w.text || 'Couldn’t open that folder.';
-      if (!p.path && side === 'server' && info) { p.error = ''; return load(side, info.server.home); }
+      if (!p.path && side === 'server' && info && info.server.home && where !== info.server.home) { p.error = ''; return load(side, info.server.home); }
       paint(side);
     });
   }

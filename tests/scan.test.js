@@ -43,6 +43,14 @@ const P = require('../app/js/parser.js');
     const q = await scan.scanFile(loud, secs, { cardAfterQuiet: [3], isMatch: (texts) => P.matchCardText(texts, titles), onFound: (x) => { fd = x; } });
     assert.ok(q.quickHits === 1 && q.frames === 1, 'read by the quick look, from one frame: ' + JSON.stringify(q));
     assert.ok(fd && Math.abs(fd.afterQuiet - 3) < 0.3, 'how long after the silence the card was: ' + JSON.stringify(fd && fd.afterQuiet));
+    // Cached still/quiet lookups return fresh copies so callers mutating them cannot corrupt later passes.
+    const s1 = await scan.stills(loud, 0, 30);
+    s1[0].mutated = true;
+    const s2 = await scan.stills(loud, 0, 30);
+    assert.strictEqual(s2[0].mutated, undefined, 'stills cache clones entries');
+    // Automatic Deep Scan follow-up (including with missedParts skipping normal pass) still reads the card cleanly.
+    const df = await scan.scanFile(loud, secs, { deep: true, followUp: true, missedParts: new Set([0]), isMatch: (texts) => P.matchCardText(texts, titles) });
+    assert.ok(df.texts.some((x) => x.texts.some((t) => /Jellyfishing/i.test(t))), 'follow-up deep scan with missedParts reads the card');
   } finally { fs.rmSync(loud, { force: true }); }
   await scan.stopOcr(); // (the readers would keep this test running)
   console.log('scan test passed');

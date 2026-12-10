@@ -354,7 +354,7 @@ async function info(file) {
   const st = await fsp.stat(file);
   const key = file + '|' + st.size + '|' + st.mtimeMs;
   if (infoCache.has(key)) return infoCache.get(key);
-  const log = await ffmpeg(['-i', file], { anyExit: true, timeoutMs: 60000 });
+  const log = await ffmpeg(['-protocol_whitelist', 'file', '-i', file], { anyExit: true, timeoutMs: 60000 });
   const i = parseInfo(log);
   if (!i) throw new Error('[NO_VIDEO] This file has no picture Shelf can read.');
   // Interlaced or not, when the file doesn't say (AVI, MPEG, some TS): a few hundred frames looked at.
@@ -367,7 +367,7 @@ async function info(file) {
 // ffmpeg's interlace detector over ~300 frames from a tenth of the way in: "Multi frame detection: TFF: 280 BFF: 0
 // Progressive: 12 Undetermined: 8".
 async function looksInterlaced(file, inf) {
-  const log = await ffmpeg(['-ss', String(Math.round(inf.duration * 0.1)), '-i', file, '-map', '0:' + inf.video.stream, '-frames:v', '300', '-vf', 'idet', '-an', '-f', 'null', '-'], { timeoutMs: 60000 });
+  const log = await ffmpeg(['-protocol_whitelist', 'file', '-ss', String(Math.round(inf.duration * 0.1)), '-i', file, '-map', '0:' + inf.video.stream, '-frames:v', '300', '-vf', 'idet', '-an', '-f', 'null', '-'], { timeoutMs: 60000 });
   return parseIdet(log);
 }
 function parseIdet(log) {
@@ -380,7 +380,7 @@ function parseIdet(log) {
 // The picture's packets: how big it is, and how much each moment of it takes (the rest, sound and subtitles, is
 // copied as it is). Reads the whole file once, without decoding anything.
 async function packets(file, inf) {
-  const r = await ffmpeg(['-i', file, '-map', '0:' + inf.video.stream, '-c', 'copy', '-f', 'framecrc', '-'], { timeoutMs: 900000, stdout: true });
+  const r = await ffmpeg(['-protocol_whitelist', 'file', '-i', file, '-map', '0:' + inf.video.stream, '-c', 'copy', '-f', 'framecrc', '-'], { timeoutMs: 900000, stdout: true });
   const pk = parseFramecrc(r.out);
   return pk.total ? pk : null;
 }
@@ -411,7 +411,7 @@ async function samples(file, inf) {
     if (!fs.existsSync(f)) {
       const tmp = f + '.part.mkv';
       const vf = v.interlaced ? ['-vf', 'bwdif=mode=send_frame,setfield=prog'] : [];
-      await ffmpeg(['-y', '-ss', String(t.at), '-t', String(t.len), '-i', file, '-map', '0:' + v.stream].concat(vf, ['-c:v', 'ffv1', '-an', '-sn', tmp]), { timeoutMs: 180000 });
+      await ffmpeg(['-y', '-protocol_whitelist', 'file', '-ss', String(t.at), '-t', String(t.len), '-i', file, '-map', '0:' + v.stream].concat(vf, ['-c:v', 'ffv1', '-an', '-sn', tmp]), { timeoutMs: 180000 });
       await fsp.rename(tmp, f);
     }
     return { file: f, len: t.len, at: t.at };
@@ -423,7 +423,7 @@ async function trySample(ref, inf, size, enc, q, keep) {
   const out = path.join(dir, enc.codec + '-' + enc.hw + '-' + size.height + '-' + q + '-' + path.basename(ref.file));
   const deint = Object.assign({}, inf, { video: Object.assign({}, inf.video, { interlaced: false }) }); // samples are deinterlaced already
   const pic = pictureArgs(deint, size, enc, false);
-  await ffmpeg(['-y', '-i', ref.file, '-vf', pic.vf].concat(videoArgs(enc, q), ['-an', out]), { timeoutMs: 300000 });
+  await ffmpeg(['-y', '-protocol_whitelist', 'file', '-i', ref.file, '-vf', pic.vf].concat(videoArgs(enc, q), ['-an', out]), { timeoutMs: 300000 });
   const bytes = (await fsp.stat(out)).size;
   const vmaf = await score(out, ref.file, inf, size);
   if (!keep) await fsp.unlink(out).catch(() => {});
@@ -445,7 +445,7 @@ async function score(made, ref, inf, size) {
   const W = inf.video.width, H = inf.video.height;
   const up = size.scaled ? 'scale=' + W + ':' + H + ':flags=bicubic,' : '';
   const threads = Math.max(1, Math.min(4, Math.floor((os.cpus().length - 2) / AT_ONCE)));
-  const log = await ffmpeg(['-i', made, '-i', ref, '-lavfi',
+  const log = await ffmpeg(['-protocol_whitelist', 'file', '-i', made, '-protocol_whitelist', 'file', '-i', ref, '-lavfi',
     '[0:v]' + up + 'setpts=PTS-STARTPTS,format=yuv420p[a];[1:v]setpts=PTS-STARTPTS,format=yuv420p[b];[a][b]libvmaf=n_threads=' + threads + ':n_subsample=2',
     '-f', 'null', '-'], { timeoutMs: 300000 });
   const m = /VMAF score: ([\d.]+)/.exec(log);
@@ -459,7 +459,7 @@ async function frameOf(ref, made, inf, name) {
   const out = path.join(path.dirname(ref.file), name + '.png');
   const W = inf.video.width, H = inf.video.height;
   const sar = inf.video.sar && Math.abs(inf.video.sar - 1) > 0.01 ? ',scale=' + Math.round((W * inf.video.sar) / 2) * 2 + ':' + H + ':flags=bicubic,setsar=1' : '';
-  await ffmpeg(['-y', '-ss', at, '-i', made || ref.file, '-frames:v', '1', '-vf', (made ? 'scale=' + W + ':' + H + ':flags=bicubic,' : '') + 'format=rgb24' + sar, out], { timeoutMs: 60000 });
+  await ffmpeg(['-y', '-protocol_whitelist', 'file', '-ss', at, '-i', made || ref.file, '-frames:v', '1', '-vf', (made ? 'scale=' + W + ':' + H + ':flags=bicubic,' : '') + 'format=rgb24' + sar, out], { timeoutMs: 60000 });
   const url = 'data:image/png;base64,' + (await fsp.readFile(out)).toString('base64');
   await fsp.unlink(out).catch(() => {});
   return url;
@@ -474,7 +474,7 @@ async function pace(file, inf, size, enc, q) {
   const go = async (gpu) => {
     const pic = pictureArgs(inf, size, enc, gpu);
     let first = null, last = null;
-    await ffmpeg(pic.pre.concat(['-ss', String(at), '-t', String(len), '-i', file, '-map', '0:' + inf.video.stream, '-vf', pic.vf], videoArgs(enc, q),
+    await ffmpeg(pic.pre.concat(['-protocol_whitelist', 'file', '-ss', String(at), '-t', String(len), '-i', file, '-map', '0:' + inf.video.stream, '-vf', pic.vf], videoArgs(enc, q),
       ['-an', '-progress', 'pipe:1', '-nostats', '-f', 'null', '-']), { timeoutMs: 300000, progress: (s) => {
       const now = Date.now();
       if (s > 0 && !first) first = { s, now }; else if (first) last = { s, now };
@@ -616,7 +616,7 @@ async function convert(file, opts, onProgress) {
   const started = Date.now();
   const run = (gpu) => {
     const pic = pictureArgs(inf, size, enc, gpu);
-    const args = ['-y'].concat(pic.pre, ['-i', file], streams.args, ['-filter:v:0', pic.vf], videoArgs(enc, opts.q).map((a, i, arr) => (a === '-c:v' ? '-c:v:0' : a)),
+    const args = ['-y'].concat(pic.pre, ['-protocol_whitelist', 'file', '-i', file], streams.args, ['-filter:v:0', pic.vf], videoArgs(enc, opts.q).map((a, i, arr) => (a === '-c:v' ? '-c:v:0' : a)),
       ['-max_muxing_queue_size', '4096', '-progress', 'pipe:1', '-nostats', tmp]);
     return ffmpeg(args, { timeoutMs: Math.max(3600e3, inf.duration * 20e3), progress: (s) => {
       const f = Math.min(1, s / (inf.duration || 1));
