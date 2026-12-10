@@ -9,6 +9,26 @@ Where things stand, and what's left to do. Newest first.
   SpongeBob flagged), but made-up test pictures still fool it (big crisp cells read as blocks and overlays). To do:
   make those checks hold up on any picture, then the window test.
 
+## Done (2.15.0)
+- **Read Title Cards is twice as fast as 2.14.0, and right more often.** On 181 test videos (SpongeBob, Dora,
+  MythBusters, Over the Garden Wall) it took about 46 minutes, down from 94, and named 179 right, up from 173. None
+  is named wrong without asking: the other two (a 6-episode compilation, and half of a long special) are asked about.
+  - Each reading is quicker (the text reader no longer reads black-and-white pictures a second time inverted), and
+    judging what was read against the show's titles is 12 times faster, so the text readers are kept busy.
+  - Noise that only loosely looks like a title no longer stops the search for the real card; a long compilation whose
+    two cards were read is asked about, not named as those two; a special as long as the video beats a few weak
+    cards; Dora's names are kept when what was heard only loosely disagrees.
+- **Faster file transfers** (Server Files, Send to Plex): big files go over several connections at once, and a
+  faster way of sending is used when the server allows it. Every copy is still checked against the server's own
+  SHA-256 before it gets its real name, and every connection checks your server's fingerprint.
+- **Reading title cards from your Plex server fetches only what it needs again** (2.14.0 fetched most of the video).
+- **Safer**: Electron 44.12.2 (a security fix); FFmpeg may only open the files and server addresses Shelf gives it;
+  Server Files won't delete a folder above your Plex libraries or home folder; file names from the server can't
+  point outside the folder you chose; Windows' reserved names (CON, NUL…) are handled in every form.
+- **Fixes**: Undo puts a song's name back even when restoring its tags fails; titles like Spider-Man and X-Men keep
+  their hyphen; Server Files no longer retries forever when your home folder can't be read; a failed Plex order
+  change no longer says it worked; a TMDB key test isn't answered from a remembered result.
+
 ## Done (2.14.0)
 - **Read Title Cards is more than twice as fast**: 310 test videos took 2 h 16 min, down from 5 h 9 min (56% less
   time). The text readers no longer sit idle: a likely frame's other looks (its lettering as one block, the frame at full size, the end of the still moment) are read alongside the
