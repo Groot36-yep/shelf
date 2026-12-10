@@ -9,6 +9,7 @@
 
 const { app, BrowserWindow, ipcMain, dialog, shell, protocol, net, session, safeStorage, Menu, nativeTheme, nativeImage } = require('electron');
 const path = require('path');
+const os = require('os');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
 const crypto = require('crypto');
@@ -732,6 +733,8 @@ if (gotLock) app.whenReady().then(() => {
     return true;
   });
   let cardCancel = false;
+  const lastMissed = new Map(); // file → Set(part indices missed by the last normal scan, for auto follow-up Deep Scan)
+  const lastHeard = new Map(); // file → Map(part → heard card or null) from the last normal scan (avoid re-running Whisper on autoDeep)
   handle('shelf:cancelCards', async () => { cardCancel = true; if (listenerMade) listenerMade.stop(); return true; });
   // Listening to an episode (whisper.cpp, shipped with Shelf): for shows whose episodes don't show their name.
   let listenerMade = null;
@@ -798,7 +801,7 @@ if (gotLock) app.whenReady().then(() => {
       if (showSeen.has(show)) return showSeen.get(show);
       const k = (show && learned[show]) || {}, num = (x) => Math.max(0, Math.min(1e6, Math.floor(Number(x) || 0)));
       const s = {
-        files: Math.min(num(k.files), 1), cards: num(k.cards), heard: num(k.heard), seasons: [], listened: num(k.listened),
+        files: followUp ? num(k.files) : Math.min(num(k.files), 1), cards: num(k.cards), heard: num(k.heard), seasons: [], listened: num(k.listened), needMore: 0,
         words: new Map(Array.isArray(k.words) ? k.words.filter((w) => Array.isArray(w) && typeof w[0] === 'string').map((w) => [w[0], num(w[1])]) : []),
         looked: num(k.looked), onScreen: new Map(Array.isArray(k.onScreen) ? k.onScreen.filter((w) => Array.isArray(w) && typeof w[0] === 'string' && /^[a-z]{4,20}$/.test(w[0])).slice(0, 300).map((w) => [w[0], num(w[1])]) : []),
         firstCard: keepLast(k.firstCard), afterBlack: keepLast(k.afterBlack), afterQuiet: keepLast(k.afterQuiet), quietLen: keepLast(k.quietLen), quickAll: !!k.quickAll
@@ -845,39 +848,70 @@ if (gotLock) app.whenReady().then(() => {
     // skipBefore (seconds into the video, or null): what's said before it is the show's opening, not this episode (on a show
     // with title cards, everything before where its first card usually is: SpongeBob's theme song, "...under the sea", was
     // "20,000 Patties Under the Sea" with "patty" said once in the first minutes).
-    async function hear(src, from, entries, limit, seasons, seen, skipBefore) {
+    const parThreads = Math.max(2, Math.min(6, Math.floor((os.cpus() || []).length / 2) || 2));
+    if (!followUp) { lastMissed.clear(); lastHeard.clear(); }
+    async function hear(src, from, entries, limit, seasons, seen, skipBefore, opts) {
+      opts = opts || {};
       let heard = { text: '', lines: [] }, m = null;
       // Words said in most of this show's episodes so far (its opening, its hosts' names) don't tell them apart.
       const ignore = {};
       if (seen && seen.listened >= 3) for (const [w, n] of seen.words) if (n >= seen.listened * 0.5) ignore[w] = 1;
-      for (let k = 0; k < 3 && !cardCancel; k++) {
-        const at = from + k * 120;
+      // Start with 60 s at the start of an episode (fast on shows like MythBusters whose cold open names the myths);
+      // use 120 s first for later cartoons (from > 0, where the first 20 s may still be the previous cartoon) or shows
+      // whose opening theme fills the first minute (Dora).
+      const fast60 = from === 0 && !(seen && seen.listened >= 2 && seen.needMore >= 2);
+      const chunks = fast60 ? [[0, 60], [60, 60], [120, 120], [240, 120]] : [[0, 120], [120, 120], [240, 120]];
+      let usedIdx = 0;
+      for (const [ci, [off, dur]] of chunks.entries()) {
+        if (cardCancel) break;
+        const at = from + off;
         if (limit && at >= limit - 30) break;
-        const h0 = await listener().listen(src, at, 120);
+        usedIdx = ci;
+        const h0 = ci === 0 && opts.pre && opts.pre.from === at && opts.pre.dur === dur
+          ? await opts.pre.p
+          : await listener().listen(src, at, dur, opts.threads ? { threads: opts.threads } : undefined);
         const kept = skipBefore != null ? (h0.lines || []).filter((l) => l.t >= skipBefore) : null;
         const h = kept ? { text: kept.map((l) => l.text).join(' '), lines: kept } : h0;
         heard = { text: (heard.text + ' ' + h.text).trim(), lines: heard.lines.concat(h.lines) };
         // (An answer from the first minutes isn't lost when two more minutes bring another episode's words level with it:
-        // the last answer found stands, unless a later one replaces it.)
-        m = P.matchHeard(heard, entries, { seasons, ignore }) || m;
-        if (m && m.margin >= 2) break;
+        // the last answer found stands, unless a later one replaces it — except when the file's name already gives an
+        // episode and listening longer makes a cold-open mismatch no longer clear, as in Dora's "Lost and Found".)
+        const nextM = P.matchHeard(heard, entries, { seasons, ignore });
+        m = nextM || (opts.namedKey && m && m.entry.key !== opts.namedKey ? null : m);
+        // Stop early on a clear margin (or as soon as what's heard agrees with the episode named in the file's title).
+        // When what's heard disagrees with an episode explicitly named in the file's title, listen through the full
+        // window so a brief intro gag ("playing hide and seek" in "Lost and Found") can't overrule the real episode.
+        if (m && ((!opts.namedKey && m.margin >= 2) || (opts.namedKey && m.entry.key === opts.namedKey))) break;
       }
+      if (seen && fast60 && usedIdx > 0) seen.needMore++;
       if (seen && heard.text) { seen.listened++; for (const w of new Set(P.heardWords(heard.text.slice(0, 2500)))) seen.words.set(w, (seen.words.get(w) || 0) + 1); }
       return m;
     }
     // While one video's frames are being read, the next one's still moments are found (that part is mostly the
     // video tool decoding, and reading is mostly the text reader): about a third quicker for a folder of videos.
+    // For audio-only shows (MythBusters, Dora), pre-listen to the next video's first chunk in parallel on half the cores.
     // (Videos on this computer only; one on the server is fetched over SSH and read only when it's its turn.)
-    const ahead = new Map(); // file → { secs, stills }
+    const ahead = new Map(); // file → { secs, stills, loud, preListen }
     // (Not for a show whose title cards the quick look found in its last video: its thumbnails are seldom needed.)
-    function prepareAhead(f) {
+    function prepareAhead(f, audioOnly) {
       if (!f || onServer.has(f) || ahead.has(f) || deep) return;
       const sn = seenFor(showFor.get(f));
-      if (sn && sn.quickAll) return;
       const mins = (runtimesFor.get(f) || []).filter((m) => m > 0).sort((a, b) => a - b), usual = mins.length ? mins[mins.length >> 1] : 0;
       const p = probe.duration(f).then((secs) => {
+        const loud = require('./loudstart').measure(f, secs).catch(() => null);
+        if (audioOnly && canListen) {
+          const dur = sn && sn.listened >= 2 && sn.needMore >= 2 ? 120 : 60;
+          const lp = listener().listen(f, 0, dur, { threads: parThreads }).catch(() => ({ text: '', lines: [] }));
+          return { secs, n: 1, loud, stills: null, preListen: { from: 0, dur, p: lp } };
+        }
         const n = partsFor(f, secs, usual);
-        return { secs, n, stills: scan.prepareStills(f, secs, n) };
+        // Pre-warm silent gaps (cached by scan.js) and loudstart for every local video; only pre-decode full
+        // thumbnails when this show's last video needed them.
+        const wins = scan.windowsFor(secs, n);
+        const wantQuiet = !(sn && sn.cards >= 3 && !sn.afterQuiet.length);
+        if (wantQuiet) wins.forEach((w) => scan.quietGaps(f, w.from, w.len).catch(() => {}));
+        const needStills = sn && sn.files >= 1 && sn.cards > 0 && !sn.quickAll;
+        return { secs, n, loud, stills: needStills ? scan.prepareStills(f, secs, n) : null, preListen: null };
       });
       p.catch(() => {});
       ahead.set(f, p);
@@ -896,6 +930,11 @@ if (gotLock) app.whenReady().then(() => {
     // proxy: the reader for videos on the server (null when there are none, or the server couldn't be reached: why).
     async function readAll(proxy, why) {
       for (let i = 0; i < files.length && !cardCancel; i++) {
+        await readOne(i, proxy, why);
+      }
+    }
+    async function readOne(i, proxy, why) {
+      {
         const f = files[i], remote = onServer.has(f);
         const mins = runtimesFor.get(f) || [];
         const entries = titlesFor.get(f).map((name, n) => ({ name, number: n + 1, season: 1, runtime: mins[n] || null }));
@@ -918,7 +957,7 @@ if (gotLock) app.whenReady().then(() => {
         } catch (e) {
           out[f] = { secs, error: String(e.message || e).slice(0, 200) };
           send({ kind: 'file', path: f, index: i, total: files.length, result: out[f], stopped: cardCancel });
-          continue;
+          return;
         }
         send({ kind: 'start', path: f, index: i, total: files.length, file: remote ? path.posix.basename(f) : path.basename(f) });
         let last = 0;
@@ -926,7 +965,9 @@ if (gotLock) app.whenReady().then(() => {
         const foundParts = new Set(), foundSeasons = new Set(), foundNames = [];
         const notTitle = usualOnScreen(seen);
         // Two videos of this show in, no title card read, but listening worked: just listen.
-        const skipCards = canListen && !deep && seen.files >= 2 && seen.cards === 0 && seen.heard > 0;
+        // (An automatic Deep Scan follow-up for such a show has nothing new to try: the normal pass already listened.)
+        const skipCards = canListen && (!deep || followUp) && seen.files >= 2 && seen.cards === 0 && seen.heard > 0;
+        if (skipCards && deep && followUp) return;
         try {
           // How many episodes the video holds, by the show's usual episode length (one: only its start has a title
           // card). 0 when the list gives no lengths: then by the video's length alone.
@@ -935,13 +976,52 @@ if (gotLock) app.whenReady().then(() => {
           const realSeason = new Map(entries.map((e, n) => [e, +String(fk[n] || '').split('x')[0]]));
           const notShort = (e) => !P.tooShortFor({ runtime: e.runtime, season: realSeason.get(e) }, secs / 60, sn0);
           const cardList = entries.filter(notShort), cardNear = near.filter(notShort), cardIn = inSeason && inSeason.filter(notShort);
-          // A loud start (see below), measured meanwhile: it only takes the sound, about a second and a half that otherwise
-          // came after everything else. (Videos on this computer.)
-          const loud = src ? Promise.resolve(null) : require('./loudstart').measure(f, secs).catch(() => null);
-          // The next video's still moments, found meanwhile (unless this show is only listened to now).
-          if (!skipCards && !(seen.files >= 1 && seen.cards === 0 && seen.heard > 0)) prepareAhead(files[i + 1]);
+          // A loud start (see below), measured meanwhile during the normal pass (Deep Scan keeps the normal pass's result).
+          const loud = src || deep ? Promise.resolve(undefined) : (made && made.loud) || require('./loudstart').measure(f, secs).catch(() => null);
+          // The next video's still moments (or first audio chunk on audio-only shows), prepared meanwhile.
+          const audioOnlyNext = skipCards || (seen.files >= 1 && seen.cards === 0 && seen.heard > 0);
+          prepareAhead(files[i + 1], audioOnlyNext);
+          const missedParts = deep && followUp ? lastMissed.get(f) || null : null;
+          // Listening metadata prepared up front so scanFile can try listening for a missed later cartoon before
+          // running the expensive 360 s "later" search and 66-frame sweep (reusing the result so we never listen twice).
+          const titles = titlesFor.get(f), abouts = aboutsFor.get(f), keys = keysFor.get(f);
+          const nearSet = nearFor.get(f), sn = seasonFor.get(f), allIdx = titles.map((x, k) => k);
+          const share = (ks) => ks.filter((k) => abouts[k]).length / Math.max(1, ks.length);
+          const seasonOf = (k) => +String(keys[k]).split('x')[0];
+          const describedNow = () => {
+            if (foundSeasons.size) return share(allIdx.filter((k) => foundSeasons.has(seasonOf(k))));
+            if (nearSet.size) return share(allIdx.filter((k) => nearSet.has(titles[k])));
+            if (sn != null) return Math.max(0, ...[sn - 1, sn, sn + 1].map((x) => allIdx.filter((k) => seasonOf(k) === x)).filter((ks) => ks.length).map(share));
+            return share(allIdx);
+          };
+          const hearList = canListen ? titles.map((name, k) => ({ name, about: abouts[k] || '', key: keys[k] || '', season: +String(keys[k] || '').split('x')[0] || 0, number: k + 1 })) : null;
+          const triedListen = new Set(), earlyHeard = [];
+          const tryListenPart = !canListen || deep || skipCards ? null : async (part) => {
+            if (cardCancel || triedListen.has(part) || describedNow() < 0.3) return false;
+            const winCount = scan.windowsFor(secs, nParts).length;
+            if (winCount <= 1 || partsIn(secs, usual) === 1) return false;
+            triedListen.add(part);
+            const from = Math.max(0, (secs * part) / winCount - 20);
+            send({ kind: 'listen', path: f, index: i, total: files.length, part });
+            const nearName = sn0 != null ? seen.seasons.filter((n) => Math.abs(n - sn0) <= 1) : seen.seasons;
+            const favour = sn0 != null ? (seen.heard >= 2 ? nearName.concat(sn0) : [sn0]) : seen.heard >= 2 ? seen.seasons : null;
+            let m = null;
+            try { m = await hear(src ? src.url : f, from, hearList, secs, favour, seen, null, { namedKey: namedFor.get(f) || null }); } catch (e) { return false; }
+            let hm = lastHeard.get(f); if (!hm) { hm = new Map(); lastHeard.set(f, hm); }
+            if (!m) { hm.set(part, null); return false; }
+            seen.heard++; seen.seasons.push(m.entry.season);
+            const rec = { part, t: m.line ? m.line.t : Math.round(from), start: Math.round(from), texts: [], heard: { name: m.entry.name, key: m.entry.key, quote: m.line ? m.line.text : '', words: m.words, score: m.score, margin: m.margin, titled: !!m.titled, alts: m.alts || [] } };
+            hm.set(part, rec);
+            earlyHeard.push(rec);
+            send({ kind: 'found', path: f, index: i, total: files.length, t: m.line ? m.line.t : from, part, title: m.entry.name, heard: true });
+            // Only skip the expensive later/sweep scan when listening clearly identified a NEW in-season episode
+            // (not the earlier cartoon still running past the midpoint, as in "Back to the Past").
+            const inWinSeason = sn0 == null || Math.abs(m.entry.season - sn0) <= 1;
+            const isDup = foundNames.includes(m.entry.name);
+            return !isDup && inWinSeason && (m.margin >= 2 || m.titled);
+          };
           const r = skipCards ? { texts: [], parts: 0 } : await scan.scanFile(src ? src.url : f, secs, {
-            deep, maxParts: nParts, stills: made && made.n === nParts ? made.stills : null,
+            deep, followUp: !!followUp, missedParts, maxParts: nParts, stills: made && made.n === nParts ? made.stills : null,
             // Where the first title card was in this show's other videos (the middle of the last few).
             cardAt: usualAt(seen.firstCard, 2), cardAtAlso: scan.usualMoments(seen.firstCard, 2).slice(1),
             // How long after a fade to black, and after a silence (and how long that was), this show's cards were.
@@ -961,13 +1041,20 @@ if (gotLock) app.whenReady().then(() => {
               const m = hit && hit.entry && hit.entry.runtime;
               return !!(m && usual && m >= usual * 1.4 && runSecs(m) >= secs * 0.7 && runSecs(m) <= secs * 1.15);
             },
+            tryListen: tryListenPart,
             cancelled: () => cardCancel,
             // What Shelf is looking at right now (a small picture, only sent to this window) and what it found.
             onPeek: (pk) => send({ kind: 'peek', path: f, index: i, total: files.length, t: pk.t, part: pk.part, image: { w: pk.image.w, h: pk.image.h, data: pk.image.data } }),
             onFound: (fd) => { foundParts.add(fd.part); foundNames.push(fd.hit.entry.name); if (fd.part === 0) seen.firstCard.push(fd.t); if (fd.afterBlack != null) seen.afterBlack.push(fd.afterBlack); if (fd.afterQuiet != null) { seen.afterQuiet.push(fd.afterQuiet); seen.quietLen.push(fd.quietLen); } const fk = String((keysFor.get(f) || [])[fd.hit.entry.number - 1] || '').split('x')[0]; if (fk) foundSeasons.add(+fk); send({ kind: 'found', path: f, index: i, total: files.length, t: fd.t, part: fd.part, title: fd.hit.entry.name }); },
             onProgress: (frac) => { const now = Date.now(); if (now - last > 150 || frac >= 1) { last = now; send({ kind: 'step', path: f, index: i, total: files.length, frac }); } }
           });
+          if (earlyHeard.length) r.texts.push(...earlyHeard);
           let parts = r.parts || scan.windowsFor(secs, nParts).length;
+          if (!deep && !skipCards) {
+            const mp = new Set();
+            for (let pi = 0; pi < parts; pi++) if (!foundParts.has(pi)) mp.add(pi);
+            if (mp.size) lastMissed.set(f, mp); else lastMissed.delete(f);
+          }
           seen.files++; if (foundParts.size) seen.cards++;
           // (Every card found in it was found by the quick look.)
           seen.quickAll = foundParts.size > 0 && (r.quickHits || 0) >= foundParts.size;
@@ -981,25 +1068,23 @@ if (gotLock) app.whenReady().then(() => {
             if (seen.onScreen.size > 4000) seen.onScreen = new Map([...seen.onScreen].sort((a, b) => b[1] - a[1]).slice(0, 2000));
           }
           // Parts without a title card: listen to their start.
-          const titles = titlesFor.get(f), abouts = aboutsFor.get(f), keys = keysFor.get(f);
           // (Only when the list describes the episodes around this one: there's nothing to match words with otherwise,
           // as for SpongeBob's seventh season on TVmaze, and listening would only take time.)
-          const nearSet = nearFor.get(f), sn = seasonFor.get(f), all = titles.map((x, k) => k);
-          // Which episodes to judge by: the season a title card in this file named; else those near the file's
-          // number; else the best-described of its season and the ones either side (a misnumbered file's episodes
-          // are usually close by).
-          const share = (ks) => ks.filter((k) => abouts[k]).length / Math.max(1, ks.length);
-          const seasonOf = (k) => +String(keys[k]).split('x')[0];
-          let described;
-          if (foundSeasons.size) described = share(all.filter((k) => foundSeasons.has(seasonOf(k))));
-          else if (nearSet.size) described = share(all.filter((k) => nearSet.has(titles[k])));
-          else if (sn != null) described = Math.max(0, ...[sn - 1, sn, sn + 1].map((x) => all.filter((k) => seasonOf(k) === x)).filter((ks) => ks.length).map(share));
-          else described = share(all);
+          const described = describedNow();
           if (canListen && !cardCancel && described >= 0.3) {
             const lp = listenPlan(secs, usual, skipCards ? 1 : parts, foundParts);
-            const hearList = titles.map((name, k) => ({ name, about: abouts[k] || '', key: keys[k] || '', season: +String(keys[k] || '').split('x')[0] || 0, number: k + 1 }));
+            const prevHeard = deep && followUp ? lastHeard.get(f) : null;
             for (const p of lp.plan) {
               if (cardCancel) break;
+              if (triedListen.has(p.part)) continue;
+              if (prevHeard && prevHeard.has(p.part)) {
+                const cached = prevHeard.get(p.part);
+                if (cached) {
+                  r.texts.push(cached);
+                  send({ kind: 'found', path: f, index: i, total: files.length, t: cached.t, part: p.part, title: cached.heard.name, heard: true });
+                }
+                continue;
+              }
               send({ kind: 'listen', path: f, index: i, total: files.length, part: p.part });
               // Once two of the show's files are recognised, the seasons they're in count a little extra.
               // (Stopped, or the sound couldn't be read: the cards already read in this video are kept.)
@@ -1012,10 +1097,19 @@ if (gotLock) app.whenReady().then(() => {
               // MythBusters files heard in seasons 1 and 2 keep a plane-crash story in season 13 from drowning out season 1's.
               const nearName = sn0 != null ? seen.seasons.filter((n) => Math.abs(n - sn0) <= 1) : seen.seasons;
               const favour = sn0 != null ? (seen.heard >= 2 ? nearName.concat(sn0) : [sn0]) : seen.heard >= 2 ? seen.seasons : null;
-              try { m = await hear(src ? src.url : f, p.from, hearList, secs, favour, seen, opening); } catch (e) { if (cardCancel) break; }
-              if (!m) continue;
+              const hearOpts = {
+                pre: p.part === 0 && made && made.preListen ? made.preListen : null,
+                threads: audioOnlyNext && files[i + 1] && !onServer.has(files[i + 1]) ? parThreads : null,
+                namedKey: namedFor.get(f) || null
+              };
+              try { m = await hear(src ? src.url : f, p.from, hearList, secs, favour, seen, opening, hearOpts); } catch (e) { if (cardCancel) break; }
+              let hm2 = !deep ? lastHeard.get(f) : null;
+              if (!deep && !hm2) { hm2 = new Map(); lastHeard.set(f, hm2); }
+              if (!m) { if (hm2) hm2.set(p.part, null); continue; }
               seen.heard++; seen.seasons.push(m.entry.season);
-              r.texts.push({ part: p.part, t: m.line ? m.line.t : Math.round(p.from), start: Math.round(p.from), texts: [], heard: { name: m.entry.name, key: m.entry.key, quote: m.line ? m.line.text : '', words: m.words, score: m.score, margin: m.margin, titled: !!m.titled, alts: m.alts || [] } });
+              const rec2 = { part: p.part, t: m.line ? m.line.t : Math.round(p.from), start: Math.round(p.from), texts: [], heard: { name: m.entry.name, key: m.entry.key, quote: m.line ? m.line.text : '', words: m.words, score: m.score, margin: m.margin, titled: !!m.titled, alts: m.alts || [] } };
+              if (hm2) hm2.set(p.part, rec2);
+              r.texts.push(rec2);
               send({ kind: 'found', path: f, index: i, total: files.length, t: m.line ? m.line.t : p.from, part: p.part, title: m.entry.name, heard: true });
             }
             if (lp.n === 1 && r.texts.some((x) => x.heard) && !foundParts.size) parts = 1; // one episode, heard
@@ -1024,7 +1118,7 @@ if (gotLock) app.whenReady().then(() => {
           out[f] = { secs, parts, texts: r.texts, notTitle: usualOnScreen(seen) };
           // A loud start (the Nickelodeon logo before a SpongeBob episode): where it is and how much to turn it down,
           // for Rename Now. (Videos on this computer; about a second each.)
-          if (!src && !cardCancel) out[f].loudStart = await loud;
+          if (!src && !deep && !cardCancel) out[f].loudStart = await loud;
         } catch (e) {
           out[f] = { secs, error: String(e.message || e).slice(0, 200) };
         } finally {

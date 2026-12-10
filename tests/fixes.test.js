@@ -188,10 +188,50 @@ eq(card(['THE LEGENDS OF BIKINI BOTTOM']), null, 'the book cover all the Legends
 eq(card(['-~ OF i) 1 LH of TIRE 3) ~1 Huu 2 p ae', 'A%) Liihos [i Bor Biking ]', 'nl I! 7 i 1 re OEM i i BetTo) Jt me', '\\ i | I 0 Lebihos Biking © [: BoTrom | —']), null,
   'when titles share words, the word that tells them apart must be read cleanly');
 eq(card(['The Battie of Bikini Bottom']), 'The Battle of Bikini Bottom', '…one slip in it is fine');
-// A one-word title isn't found by running two words together.
+// A one-word title isn't found by running two words together, or inside a punctuation smudge.
 const sold = [{ season: 10, number: 44, name: 'Sold!' }, { season: 2, number: 11, name: 'Wormy' }];
 eq(P.matchCardText(['porters, + old'], sold, []), null, '"porters, + old" is not "Sold!"');
+eq(P.matchCardText(['Nig «° \\) Sold $2 2%) oN'], sold, []), null, 'a punctuation smudge holding "Sold" is not "Sold!"');
 eq((P.matchCardText(['SOLD!'], sold, []) || {}).entry, sold[0], '"SOLD!" on its own is');
+// "(" read for "C" at the start of a word ("(ENT OF MONEY").
+const cent = [{ season: 7, number: 27, name: 'The Cent of Money' }, { season: 7, number: 26, name: "Gramma's Secret Recipe" }];
+eq(((P.matchCardText(['THE (ENT OF MONEY'], cent, []) || {}).entry || {}).name, 'The Cent of Money', '"(ENT" reads as "CENT"');
+// Backticks and heart symbols in episode titles match plain file names.
+const heartList = [{ season: 7, number: 2, name: 'I ♥ Dancing' }, { season: 7, number: 26, name: "Gramma's Secret Recipe" }];
+eq(P.matchByTitle('I Heart Dancing', heartList, 7).entries[0].name, 'I ♥ Dancing', '"I Heart Dancing" matches "I ♥ Dancing"');
+eq(P.matchByTitle('Gramma`s Secret Recipe', heartList, 7).entries[0].name, "Gramma's Secret Recipe", 'backtick matches apostrophe in title');
+// Everyday words alone ("HAPPY BIRTHDAY" on a banner) aren't enough for a title with an unread distinctive word,
+// and a crew surname from a credit line ("Story By ... Jon Colton Barry") isn't "Where's Perry?".
+const pfCards = [
+  { season: 2, number: 25, name: "Phineas and Ferb's Quantum Boogaloo", runtime: 30 },
+  { season: 3, number: 5, name: "Phineas' Birthday Clip-O-Rama!", runtime: 30 },
+  { season: 3, number: 25, name: 'Lotsa Latkes', runtime: 15, aired: '2011-11-18' },
+  { season: 3, number: 26, name: 'Ferb Latin', runtime: 15, aired: '2011-11-25' },
+  { season: 3, number: 55, name: "Where's Perry?", runtime: 30 },
+  { season: 4, number: 19, name: 'Happy Birthday, Isabella', runtime: 15 }
+];
+eq(P.matchCardText(['HAPPY BIRTHDAY', 'HAPPY —— BIRTHORY'], pfCards, [], 'Phineas and Ferb'), null, '"HAPPY BIRTHDAY" alone is not "Happy Birthday, Isabella"');
+eq(((P.matchCardText(['“Phinees’ Birthday Clip-O-Rama:”'], pfCards, [], 'Phineas and Ferb') || {}).entry || {}).name, "Phineas' Birthday Clip-O-Rama!", 'the real Birthday Clip-O-Rama card still matches');
+eq(P.matchCardText(['Story By Jim Bernstein & Jon Colton Barry', 'Srory By Jon Colton Barry', 'dares perey'], pfCards, [], 'Phineas and Ferb'), null, 'credit surnames and "dares" do not match "Where\'s Perry?"');
+eq(((P.matchCardText(["2% * 'Phineas and Ferb's. Quantum Boogaloo\" 1]"], pfCards, [], 'Phineas and Ferb') || {}).entry || {}).name, "Phineas and Ferb's Quantum Boogaloo", 'possessive show prefix is judged by the rest, not dropped as the logo');
+// Reading only one 11-minute card in a 22-minute two-episode file asks instead of dropping the other half.
+const halfDrop = P.resolveEpisode(P.parseFilename('Phineas and Ferb - S03E25-E26.mkv'), pfCards, {
+  segmented: true, mode: 'segments', sure: true,
+  file: { minutes: 22.5, parts: 2, cards: [{ part: 1, t: 700, texts: ['FERB LATIN'] }] }
+});
+ok(halfDrop && !halfDrop.sure && halfDrop.number === 26, 'one 11-min card read in a 22-min S03E25-E26 asks instead of dropping the other half');
+// A full-length special in a segment-numbered season keeps its segment number instead of being read as a half-hour index.
+const segSpecial = P.resolveEpisode(P.parseFilename('Phineas and Ferb - S03E05.mkv'), pfCards.concat([
+  { season: 3, number: 1, name: 'The Great Indoors', runtime: 15 },
+  { season: 3, number: 2, name: 'Canderemy', runtime: 15 },
+  { season: 3, number: 3, name: 'Run, Candace, Run', runtime: 15 },
+  { season: 3, number: 4, name: 'Last Train to Bustville', runtime: 15 },
+  { season: 3, number: 6, name: 'The Belly of the Beast', runtime: 15 },
+  { season: 3, number: 7, name: 'Moon Farm', runtime: 15 },
+  { season: 3, number: 8, name: 'Ask a Foolish Question', runtime: 15 },
+  { season: 3, number: 9, name: 'Misperceived Monotreme', runtime: 15 }
+]), { segmented: true, mode: 'segments', sure: true, file: { minutes: 22.7 } });
+eq(code(segSpecial), 'S3E5', 'a 22-min special in a segment-numbered season stays S03E05, not half-hour #5');
 // A door sign, "SQUIDWARD'S BATHROOM - DO NOT ENTER - unless you are Squidward" (S06E12), read roughly: Squidward is in
 // many titles, and "Clarinetland" got only the part credit of a few letters in the right order. Not that title.
 const squids = ['Squidward in Clarinetland', 'Squidward\'s Suicide', 'Professor Squidward', 'Giant Squidward', 'Squidward the Unfriendly Ghost', 'Squidward\'s School for Grown-Ups']
@@ -204,6 +244,37 @@ eq(((P.matchCardText(['SQUiDWARD', 'in', 'CLaRiNeTLANb'], squids, [], 'SpongeBob
 const spare = [{ season: 4, number: 30, name: 'SpongeBob SpareParts' }, { season: 7, number: 1, name: 'Tentacle-Vision' }];
 eq(P.matchCardText(['nickelodeon', 'SpongeBob SquarePants'], spare, [], 'SpongeBob SquarePants'), null, 'the "SpongeBob SquarePants" logo is not "SpongeBob SpareParts"');
 eq((P.matchCardText(['SPONGEBOB SPAREPARTS'], spare, [], 'SpongeBob SquarePants') || {}).entry, spare[0], '…the episode\'s own card still is');
+
+// One-word-plus-single-letter titles ("I ♥ Dancing" -> "i" + "dancing") must not match inside longer jumbles
+// like "Y= aLiy @& RDaNCiNGE" on "Slimy Dancing", while the real "I ♥ Dancing" card ("DANCING") still matches.
+const sbRound2 = [
+  { season: 5, number: 5, name: 'The Krusty Sponge' },
+  { season: 5, number: 17, name: 'Slimy Dancing' },
+  { season: 5, number: 20, name: 'The Krusty Plate' },
+  { season: 5, number: 29, name: 'The Inmates of Summer' },
+  { season: 6, number: 13, name: 'House Fancy' },
+  { season: 7, number: 2, name: 'I ♥ Dancing' },
+  { season: 14, number: 4, name: 'UpWard' }
+];
+const sbIn5 = sbRound2.filter((e) => Math.abs(e.season - 5) <= 1);
+const sbIn6 = sbRound2.filter((e) => Math.abs(e.season - 6) <= 1);
+const sbIn7 = sbRound2.filter((e) => Math.abs(e.season - 7) <= 1);
+eq(P.matchCardText(['Y= aLiy @& RDaNCiNGE'], sbRound2, [], 'SpongeBob SquarePants', sbIn5), null, '"Slimy Dancing" jumble does not match "I ♥ Dancing"');
+eq(((P.matchCardText(['Y= aLiy @& RDaNCiNGE', 'Stimy DaNciNG'], sbRound2, [], 'SpongeBob SquarePants', sbIn5) || {}).entry || {}).name, 'Slimy Dancing', '"Slimy Dancing" still wins once its words are read');
+eq(((P.matchCardText(['LX on \\CIkL', 'DANCING'], sbRound2, [], 'SpongeBob SquarePants', sbIn7) || {}).entry || {}).name, 'I ♥ Dancing', 'real "I ♥ Dancing" card (drawn heart icon) still matches');
+// A single reading cloned by letterized() ("(U0" -> "CUO") must not count as two readings for a one-word title,
+// and "UDWARD'S" must not fuzzily match "UpWard".
+eq(P.matchCardText(["BATHROOM | UDWARD'S | b (U0 NOT ENTEX | D ub"], sbRound2, [], 'SpongeBob SquarePants', sbIn6), null, 'single reading with digit-letter clone does not match "UpWard"');
+eq(((P.matchCardText(['UPWARD'], sbRound2, [], 'SpongeBob SquarePants') || {}).entry || {}).name, 'UpWard', 'real "UpWard" card still matches');
+// Loose zero-word near-matches (< 0.65) where even the first real word's initial letter is absent are chance.
+eq(P.matchCardText(['i bye NANCY NF Z'], sbRound2, [sbRound2[4]], 'SpongeBob SquarePants', sbIn6), null, '"i bye NANCY NF Z" does not match "House Fancy"');
+eq(P.matchCardText(['Patchy the Pirate Presents'], sbRound2, [sbRound2[3]], 'SpongeBob SquarePants', sbIn5), null, '"Patchy the Pirate Presents" does not match "The Inmates of Summer"');
+// A clear match isn't vetoed by a zero-word near rival that shares a common word ("The Krusty Plate" vs "The Krusty Sponge").
+eq(((P.matchCardText(['THE KRUSTY SPONGc'], sbRound2, [sbRound2[2]], 'SpongeBob SquarePants', sbIn5) || {}).entry || {}).name, 'The Krusty Sponge', 'clear "The Krusty Sponge" isn\'t vetoed by zero-word near rival "The Krusty Plate"');
+// Learned notTitle words unrelated to a frame do not disturb cached results, while a present credit word still filters.
+const stormList = [{ season: 4, number: 35, name: 'Imperfect Storm' }];
+eq(((P.matchCardText(['IMPERFECT STORY'], stormList, [], 'Phineas and Ferb', null, ['nickelodeon']) || {}).entry || {}).name, 'Imperfect Storm', 'unrelated notTitle keeps match');
+eq(P.matchCardText(['IMPERFECT STORY'], stormList, [], 'Phineas and Ferb', null, ['story']), null, 'present notTitle word filters out credit slip');
 
 // ---- The lettering on its own (desktop/scan.js) ----
 {

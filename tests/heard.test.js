@@ -37,6 +37,7 @@ ok('no answer when nothing stands out, or too little was said', () => {
 
 ok('words are compared plainly (plurals, -ing, possessives, stop words)', () => {
   assert.deepStrictEqual(P.heardWords("The toilets' exploding, Jamie's bullets"), ['toilet', 'explod', 'jamie', 'bullet']);
+  assert.deepStrictEqual(P.heardWords('Wizzle wishes on beaches and boxes'), ['wizzle', 'wish', 'beach', 'box']);
 });
 
 ok('a file whose name has a title: clear evidence of another episode asks; weak evidence leaves the title', () => {
@@ -54,6 +55,17 @@ ok('a file whose name has a title: clear evidence of another episode asks; weak 
   // No title in the name: what's heard decides.
   const plain = P.resolveEpisode(P.parseFilename('Dora S01E07.mkv'), dora, ctx(20, 3));
   assert.strictEqual(plain.number, 8); assert.strictEqual(plain.how, 'heard');
+});
+
+ok('a show-wide common word still counts when spoken right next to another word of the same title', () => {
+  const fillers = Array.from({ length: 15 }, (_, k) => ({ season: 3, number: k + 1, name: 'Other Myth ' + k, about: 'Unrelated experiment ' + k }));
+  const mb = list.concat(fillers, [{ season: 1, number: 3, name: 'Poppy-Seed Drug Test', about: '' }]);
+  const transcript = heard('Tub of body latex and gold paint. Okay last check before we let you go Adam. Can you fail a drug test after eating a bagel? Here on Mythbusters we are not just going to read legends we are going to test them.');
+  const m = P.matchHeard(transcript, mb, { seasons: [1, 2], ignore: { test: 1, myth: 1, mythbuster: 1, legend: 1, adam: 1 } });
+  assert.strictEqual(m && m.entry.name, 'Poppy-Seed Drug Test');
+  // Without "drug", the ignored word "test" alone still matches nothing.
+  const onlyTest = heard('Welcome back to the show today we are going to test another legend and test it again with Adam.');
+  assert.strictEqual(P.matchHeard(onlyTest, mb, { seasons: [1, 2], ignore: { test: 1, myth: 1, mythbuster: 1, legend: 1, adam: 1 } }), null);
 });
 
 console.log(passed + ' passed, 0 failed');

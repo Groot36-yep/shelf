@@ -586,7 +586,8 @@
       var heldFor = function (i) { var h = {}; Object.keys(heldBy).forEach(function (k) { if (heldBy[k] !== i) h[k] = 1; }); return h; };
       first = first.map(function (r, gi) {
         var i = group[gi];
-        if (!r || !/long enough for \d+ episodes/.test(r.note || '') || !Object.keys(heldFor(i)).length) return r;
+        var guessed = r && !r.sure && (r.how === 'card' || r.how === 'heard') && r.entries && r.entries.some(function (e) { return e.card == null; });
+        if (!r || (!guessed && !/long enough for \d+ episodes/.test(r.note || '')) || !Object.keys(heldFor(i)).length) return r;
         return P.resolveEpisode(i.parsed, list, fileCtxOf(i, { held: heldFor(i) }));
       });
       var read = first.filter(function (r) { return r && (r.how === 'card' || r.how === 'heard'); }), off = read.filter(P.nameWasOff).length;
@@ -2303,7 +2304,22 @@
   function needsCloserLook(v) {
     if (!v.fullPath || !canLook(v) || v.manualEp || v.confirmed || v.split || v.status === 'done') return false;
     var how = v.episode ? v.episode.how : '';
-    if (how === 'card' || how === 'heard' || how === 'title' || how === 'date' || how === 'manual') return !v.episode.sure && needsReview(v) && how !== 'title';
+    if (how === 'title' || how === 'date' || how === 'manual') return false;
+    if (how === 'heard') {
+      if (v.episode.sure || !needsReview(v)) return false;
+      var hs = v.episode.entries || [];
+      if (hs.length && (!v.cardParts || hs.length >= v.cardParts)) return false;
+      return true;
+    }
+    if (how === 'card') {
+      if (v.episode.sure || !needsReview(v)) return false;
+      // Never skip Deep Scan on an unclear split (needsSplit with !clear means at least one card was read weakly).
+      if (v.episode.needsSplit) return true;
+      var es = v.episode.entries || [];
+      // Every part already has a card read (only asking due to season mismatch, e.g. release numbered S08 vs TMDB S07).
+      if (es.length && es.every(function (e) { return e.card != null; }) && (!v.cardParts || es.length >= v.cardParts || v.episode.season !== v.parsed.season)) return false;
+      return true;
+    }
     return true;
   }
   function readCardsOf(files, deepNext, opt) {
@@ -2338,7 +2354,7 @@
         var r = p.result || {};
         if (r.secs) it.minutes = r.secs / 60;
         if (r.texts) { it.cards = r.texts; it.cardParts = r.parts; read++; }
-        if (r.texts) it.loudStart = r.loudStart || null;
+        if (r.texts && r.loudStart !== undefined) it.loudStart = r.loudStart || null;
         // The show's usual words on screen, as learned so far (the latest know the most): all its videos' readings are
         // judged again without them, so a credit read as a title earlier in this scan doesn't come back.
         if (Array.isArray(r.notTitle) && current(it)) notTitles[showIdKey(current(it))] = r.notTitle.filter(function (w) { return typeof w === 'string'; }).slice(0, 200);

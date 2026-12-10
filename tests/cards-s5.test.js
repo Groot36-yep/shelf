@@ -147,4 +147,31 @@ check('the usual card moment is the commonest, not pulled off by specials', () =
   // A show that moved its cards: the latest wins a tie.
   assert.strictEqual(scan.usualMoment([30, 30, 60, 60], 2), 60);
 });
+check('two adjacent cards in a much longer compilation must ask (never sure)', () => {
+  const r = resolve('SpongeBob.SquarePants.S7 (10).mkv', 67.6, cards([0, 57.5, ['The Monster Who Came to Bikini Bottom']], [3, 3015, ['The Main Drain']]), 4);
+  assert.strictEqual(r.sure, false, 'compilation covering only 23 of 68 min must ask');
+  assert.match(r.note, /cover only part of it/);
+});
+check('weak non-adjacent cards in a video matching a lone special lose to that special', () => {
+  const cs = [
+    { part: 1, t: 685, texts: [], heard: { key: '4x38', score: 19.3, margin: 2.8, titled: true } },
+    { part: 2, t: 1275.8, texts: ['Picture Day? maybe noise'] }, // weak / near-only
+    { part: 3, t: 2193.7, texts: [], heard: { key: '4x31', score: 13.6, margin: 1.7, titled: false } }
+  ];
+  const r = resolve('SpongeBob SquarePants S05E23E24.mkv', 42.4, cs, 4);
+  assert.strictEqual(r.how, 'length'); assert.strictEqual(code(r), 'S5E28'); assert.strictEqual(r.sure, false);
+});
+check('guessing a half-hour mate skips an episode already held by another video', () => {
+  const cs = [
+    { part: 0, t: 53, texts: ['Hide and Then What Happens?'] },
+    { part: 1, t: 709, texts: [], boundary: true }
+  ];
+  const r = resolve('SpongeBob.SquarePants.S7 (5).mkv', 23.6, cs, 2, { held: { '7x30': 1, '7x32': 1, '7x33': 1, '7x34': 1 } });
+  assert.strictEqual(code(r), 'S7E31 S7E35'); assert.strictEqual(r.sure, false);
+});
+check('a title of only everyday words does not match signage via wordScore', () => {
+  const l = [{ season: 8, number: 39, name: 'For Here or to Go', runtime: 11 }];
+  assert.strictEqual(P.matchCardText(['ORDER HERE', 'ORDER HERE GO NOW'], l), null);
+  assert.strictEqual((P.matchCardText(['FOR HERE OR TO GO'], l) || {}).entry, l[0]);
+});
 console.log(passed + ' season 5 title-card checks passed');
