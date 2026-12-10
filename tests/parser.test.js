@@ -40,6 +40,14 @@ parses('Breaking Bad - S05E14 - Ozymandias.mkv', { kind: 'episode', title: 'Brea
 parses('This.Is.Us.S01E01.1080p.WEB-DL.mkv', { title: 'This Is Us', country: null, source: 'WEB-DL', resolution: '1080p' });
 parses('Shameless (UK) - 1x01.mkv', { title: 'Shameless', country: 'GB', season: 1, episode: 1 });
 parses('The.Dark.Web.S01E01.mkv', { title: 'The Dark Web', source: null });
+parses('Breaking.Bad.Season.1.Episode.2.mkv', { kind: 'episode', title: 'Breaking Bad', season: 1, episode: 2 });
+parses('Toy.Story.2.1999.1080p.DDP5.1.mkv', { kind: 'movie', title: 'Toy Story 2', year: 1999, resolution: '1080p' });
+parses('Dune.Part.2.2024.2160p.WEB-DL.mkv', { kind: 'movie', title: 'Dune Part 2', year: 2024, resolution: '2160p', source: 'WEB-DL' });
+parses('Spider-Man.mkv', { kind: 'movie', title: 'Spider-Man', year: null });
+parses('X-Men.mkv', { kind: 'movie', title: 'X-Men', year: null });
+parses('Wall-E.mkv', { kind: 'movie', title: 'Wall-E', year: null });
+parses('Show.S01E01.Kick-Ass.mkv', { kind: 'episode', title: 'Show', season: 1, episode: 1, episodeTitle: 'Kick-Ass' });
+parses('Show.S01E01.1080p.WEB-DL.H.264-NTb.mkv', { kind: 'episode', title: 'Show', season: 1, episode: 1, episodeTitle: '', resolution: '1080p', source: 'WEB-DL' });
 parses('show.s01e01e02.1080p.bluray.x264.mkv', { episode: 1, episodeEnd: 2, source: 'BluRay' });
 parses('Show.S03E09-E10.mkv', { episode: 9, episodeEnd: 10 });
 parses('The.Daily.Show.2024.01.15.Guest.Night.720p.WEB.h264.mkv', { kind: 'episode', title: 'The Daily Show', airdate: '2024-01-15', episodeTitle: 'Guest Night', source: 'WEB' });
@@ -315,6 +323,14 @@ check('episode + subtitle name', () => {
   const p = P.parseFilename('bonanza.s01e01.a.rose.for.lotta.en.srt');
   const n = P.plexName(p, { type: 'episode', show: 'Bonanza', showYear: 1959, season: 1, episode: 1, episodeTitle: 'A Rose for Lotta' }, {});
   assert.deepStrictEqual(n, { folder: ['TV Shows', 'Bonanza', 'Season 01'], file: 'Bonanza - S01E01 - A Rose for Lotta.en.srt' });
+});
+check('safeName neutralizes Windows reserved device names including dotted and space-padded stems', () => {
+  assert.strictEqual(P.safeName('CON'), '_CON');
+  assert.strictEqual(P.safeName('CON.en'), '_CON.en');
+  assert.strictEqual(P.safeName('CON .en'), '_CON .en');
+  assert.strictEqual(P.safeName('NUL.1'), '_NUL.1');
+  assert.strictEqual(P.safeName('COM¹.txt'), '_COM¹.txt');
+  assert.strictEqual(P.safeName('Control'), 'Control');
 });
 
 console.log(`${pass} passed, ${fail} failed`);

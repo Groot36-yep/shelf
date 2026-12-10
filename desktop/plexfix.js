@@ -116,7 +116,7 @@ async function walk(s, root, onFile, stats, progress, stopped, want) {
         active++;
         s.entries(dir).then((entries) => {
           for (const e of entries) {
-            if (e.name.startsWith('.') || /^@eaDir$|^#recycle$|^\$RECYCLE\.BIN$|^lost\+found$/i.test(e.name)) continue;
+            if (!e.name || e.name === '.' || e.name === '..' || /[\/\0]/.test(e.name) || e.name.startsWith('.') || /^@eaDir$|^#recycle$|^\$RECYCLE\.BIN$|^lost\+found$/i.test(e.name)) continue;
             const full = posix.join(dir, e.name);
             // Linked folders are followed (the depth limit stops a link that points back up).
             if (e.dir) { if (depth < 6) queue.push({ dir: full, depth: depth + 1 }); continue; }

@@ -213,15 +213,27 @@
     // Normalise separators. Keep hyphens inside words (Spider-Man) but split "Show-S01E01".
     var s = base
       .replace(/[_]+/g, ' ')
-      .replace(/\.(?!\d\b)/g, ' ')          // dots become spaces, except decimals like "5.1"
+      .replace(/(\d)\.(?=\d\b)/g, '$1\x00')  // keep decimals like "5.1" or "7.1", not "Season.1" or "Story.2"
+      .replace(/\./g, ' ')
+      .replace(/\x00/g, '.')
       .replace(/\[[^\]]*\]/g, function (m) {  // drop [group] tags, but keep a [1999] year
         return /^\[(19|20)\d{2}\]$/.test(m) ? ' ' + m.slice(1, -1) + ' ' : ' ';
       })
       .replace(/\{[^}]*\}/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
-    // Release group at the end: "... x264-GROUP"
-    s = s.replace(/-[A-Za-z0-9]+$/, function (m) { return /\d{3,4}p/i.test(m) || /^-(dl|rip|ray|hd|e?\d{1,3}|s\d{1,2}e\d{1,3}|\d{1,2}x\d{2,3})$/i.test(m) ? m : ''; });
+    // Release group at the end ("... x264-GROUP", "... [h264]-RCVR"): only strip when the hyphen follows a
+    // dropped bracket tag (space before "-") or a release tag, year or episode number, so hyphenated titles
+    // ("Spider-Man", "X-Men", "Wall-E") stay whole.
+    s = s.replace(/(?:\s+|([^\s]+))-([A-Za-z0-9]+)$/, function (m, prev, grp) {
+      if (/\d{3,4}p/i.test(grp) || /^(dl|rip|ray|hd|e?\d{1,3}|s\d{1,2}e\d{1,3}|\d{1,2}x\d{2,3}|(19|20)\d{2})$/i.test(grp)) return m;
+      if (!prev) return '';
+      var w = prev.toLowerCase().replace(/[\[\]()]/g, '');
+      var isTag = JUNK_SET[w] || /^(x|h)\.?26[45]$/.test(w) || /^26[45]$/.test(w) ||
+        /^(19|20)\d{2}$/.test(w) || /^s\d{1,2}e\d{1,3}$/i.test(w) || /^\d{1,2}x\d{2,3}$/i.test(w) ||
+        /(2160|1080|720|576|480|360)[pi]$/.test(w) || /(ddp?|aac|ac3|eac3|dts|ma|flac)?[257]\.[01]$/.test(w);
+      return isTag ? prev : m;
+    });
 
     var result = {
       kind: 'unknown', title: '', year: null, season: null, episode: null, episodeEnd: null, episodeTitle: '',
@@ -1832,7 +1844,7 @@
   }
 
 
-  var WIN_RESERVED = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\..*)?$/i;
+  var WIN_RESERVED = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])\s*(\..*)?$/i;
 
   // Make a string safe to use as ONE file or folder name on macOS, Windows and Linux.
   // Titles come from online databases, so treat them as untrusted.
@@ -1848,7 +1860,7 @@
       .trim();
     if (out.length > 150) out = out.slice(0, 150).replace(/[. ]+$/, '');
     if (!out) out = 'Unknown';
-    if (WIN_RESERVED.test(out)) out = out + '_';
+    if (WIN_RESERVED.test(out)) out = '_' + out;
     return out;
   }
 

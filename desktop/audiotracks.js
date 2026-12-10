@@ -114,7 +114,7 @@ function parseTracks(log) { return parseFile(log).tracks; }
 
 /** What's in a video (see parseFile), and how long it is. */
 async function list(file) {
-  const { log } = await ffmpeg(['-i', file], { anyExit: true, timeoutMs: 60000 });
+  const { log } = await ffmpeg(['-protocol_whitelist', 'file', '-i', file], { anyExit: true, timeoutMs: 60000 });
   const dur = /Duration: (\d+):(\d+):([\d.]+)/.exec(log);
   return Object.assign(parseFile(log), { secs: dur ? +dur[1] * 3600 + +dur[2] * 60 + +dur[3] : null });
 }
@@ -150,8 +150,8 @@ const MATROSKA = /\.(mkv|mka|webm)$/i;
  */
 function buildArgs(from, to, info, plan, quiet, covers) {
   const mkv = MATROSKA.test(to);
-  const ins = ['-i', from];
-  if (plan && plan.add) ins.push('-i', plan.add.file);
+  const ins = ['-protocol_whitelist', 'file', '-i', from];
+  if (plan && plan.add) ins.push('-protocol_whitelist', 'file', '-i', plan.add.file);
   const order = plan ? [plan.first].concat(plan.keep.filter((n) => n !== plan.first), plan.add && plan.first !== 'add' ? ['add'] : []) : null;
   // (A Matroska cover picture would come out as a second video track: it's put back as an attachment instead.)
   const maps = ['-map', mkv ? '0:V?' : '0:v?'];
@@ -199,7 +199,7 @@ async function coversOf(from, info, dir) {
   for (const [k, p] of info.pics.entries()) {
     const ext = /png/.test(p.mimetype) ? '.png' : '.jpg';
     const file = path.join(dir, 'cover-' + k + ext);
-    await ffmpeg(['-loglevel', 'error', '-i', from, '-map', '0:' + p.stream, '-c', 'copy', '-frames:v', '1', '-f', 'image2', file], { timeoutMs: 60000 });
+    await ffmpeg(['-loglevel', 'error', '-protocol_whitelist', 'file', '-i', from, '-map', '0:' + p.stream, '-c', 'copy', '-frames:v', '1', '-f', 'image2', file], { timeoutMs: 60000 });
     out.push({ file, filename: p.filename || 'cover' + (k ? '-' + k : '') + ext, mimetype: p.mimetype });
   }
   return out;
@@ -249,7 +249,7 @@ async function apply(from, to, plan0) {
 const RATE = 8000, HOP = 80; // 8 kHz, a loudness reading every 10 ms
 // The sound of a stretch, as 8 kHz mono samples.
 async function pcm(file, from, secs, track) {
-  const { out } = await ffmpeg(['-loglevel', 'error', '-ss', String(Math.max(0, from)), '-t', String(secs), '-i', file,
+  const { out } = await ffmpeg(['-loglevel', 'error', '-protocol_whitelist', 'file', '-ss', String(Math.max(0, from)), '-t', String(secs), '-i', file,
     '-map', '0:a:' + (track || 0), '-ac', '1', '-ar', String(RATE), '-f', 'f32le', '-'], { pcm: true, timeoutMs: 120000 });
   return new Float32Array(out.buffer, out.byteOffset, Math.floor(out.length / 4));
 }

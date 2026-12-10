@@ -71,6 +71,31 @@ const run = (args) => execFileSync(ff, ['-hide_banner', '-loglevel', 'error', '-
   assert.ok(!fs.existsSync(j + '.covers'), 'the kept covers are cleared with the journal');
   ok('move: tags changed after the move; Undo moves it back with its old tags and cover');
 
+  // 2b. If putting the old tags back fails, the song still moves back to its old name and only the tag restore stays to retry.
+  j = path.join(hist, '2b.json');
+  ({ results } = await fileops.run([op(a)], { library: lib, mode: 'move', allowed: new Set([a]), journalPath: j, coverFor }));
+  assert.ok(results[0].ok && fs.existsSync(to) && !fs.existsSync(a));
+  const origWriteTo = tags.writeTo;
+  tags.writeTo = async () => { throw new Error('tags temporarily locked'); };
+  try {
+    u = await fileops.undo(j);
+    assert.strictEqual(u.undone, 1);
+    assert.ok(fs.existsSync(a) && !fs.existsSync(to), 'song still moved back even when tag restore failed');
+    assert.strictEqual(tags.read(a).title, 'Dancing Queen', 'new tag is still on the moved-back file until retried');
+    const kept = JSON.parse(fs.readFileSync(j, 'utf8'));
+    assert.strictEqual(kept.done.length, 1);
+    assert.strictEqual(kept.done[0].tagsOnly, true, 'journal keeps only the tag restore');
+    assert.ok(fs.existsSync(j + '.covers'), 'stashed cover stays for the retry');
+  } finally {
+    tags.writeTo = origWriteTo;
+  }
+  u = await fileops.undo(j);
+  assert.strictEqual(u.undone, 1);
+  assert.strictEqual(tags.read(a).title, 'Track 1', 'retry puts the old title back');
+  assert.ok(tags.cover(a).data.equals(oldCover), 'retry puts the old cover back');
+  assert.ok(!fs.existsSync(j) && !fs.existsSync(j + '.covers'), 'journal and covers cleared once tags are back');
+  ok('move: a failed tag restore still moves the song back, and retrying Undo puts the old tags and cover back');
+
   // 3. Hard links: the link is the original, so its tags are left alone (and it says so).
   j = path.join(hist, '3.json');
   ({ results } = await fileops.run([op(a)], { library: lib, mode: 'link', allowed: new Set([a]), journalPath: j, coverFor }));

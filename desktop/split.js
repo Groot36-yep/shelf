@@ -16,6 +16,7 @@ const fs = require('fs');
 const fsp = fs.promises;
 const { spawn } = require('child_process');
 const probe = require('./probe');
+const { protocolArgs } = require('./ffproto');
 
 const unpacked = (p) => p.replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
 const ffmpegPath = () => unpacked(require('ffmpeg-static'));
@@ -34,7 +35,7 @@ function ffmpeg(args, timeoutMs) {
 /** Black stretches, silent stretches and keyframes between `from` and `to` seconds (absolute times). */
 async function quietAndKeys(file, from, to) {
   const len = Math.max(1, to - from);
-  const out = await ffmpeg(['-loglevel', 'info', '-copyts', '-ss', String(Math.max(0, from)), '-t', String(len), '-i', file,
+  const out = await ffmpeg(['-loglevel', 'info', '-copyts', ...protocolArgs(file), '-ss', String(Math.max(0, from)), '-t', String(len), '-i', file,
     '-vf', 'blackdetect=d=0.06:pix_th=0.12', '-af', 'silencedetect=noise=-38dB:d=0.2', '-sn', '-dn', '-f', 'null', '-'], 300000);
   const black = [], silence = [];
   for (const m of out.matchAll(/black_start:([\d.]+)\s+black_end:([\d.]+)/g)) black.push({ a: +m[1], b: +m[2] });
@@ -52,7 +53,7 @@ async function quietAndKeys(file, from, to) {
  * Squidward"'s card at 28.128, makes a copy start 2.5 s later, at the next marked one).
  */
 async function containerKeys(input, from, len) {
-  const out = await ffmpeg(['-loglevel', 'debug', '-copyts', '-ss', String(Math.max(0, from)), '-t', String(len), '-i', input,
+  const out = await ffmpeg(['-loglevel', 'debug', '-copyts', ...protocolArgs(input), '-ss', String(Math.max(0, from)), '-t', String(len), '-i', input,
     '-map', '0:v:0', '-c', 'copy', '-bsf:v', 'trace_headers', '-f', 'null', '-'], 300000);
   // The stream's time base ("1k tbn": milliseconds), for the packets' times.
   const tb = /Video:[^\n]*?([\d.]+)(k?) tbn/.exec(out);
@@ -64,7 +65,7 @@ async function containerKeys(input, from, len) {
 
 /** The moments the picture changes completely (a cut to a new shot) between from and from + len. */
 async function sceneCuts(file, from, len) {
-  const out = await ffmpeg(['-loglevel', 'info', '-copyts', '-ss', String(Math.max(0, from)), '-t', String(len), '-i', file,
+  const out = await ffmpeg(['-loglevel', 'info', '-copyts', ...protocolArgs(file), '-ss', String(Math.max(0, from)), '-t', String(len), '-i', file,
     '-an', '-sn', '-dn', '-vf', "select='gt(scene,0.15)',showinfo", '-f', 'null', '-'], 120000);
   return [...out.matchAll(/pts_time:([\d.]+)/g)].map((m) => +m[1]).sort((x, y) => x - y);
 }
@@ -178,7 +179,7 @@ async function keyAt(input, t) {
 // where the video has no keyframe. As close to the original as can be: the graphics card's encoder at a high quality
 // when there is one (H.264 stays H.264, HEVC stays HEVC), else the processor's.
 async function encodePiece(input, start, end, dest, fmt) {
-  const probeOut = await ffmpeg(['-loglevel', 'info', '-i', input, '-f', 'null', '-t', '0', '-'], 60000).catch((e) => String(e.message || ''));
+  const probeOut = await ffmpeg(['-loglevel', 'info', ...protocolArgs(input), '-i', input, '-f', 'null', '-t', '0', '-'], 60000).catch((e) => String(e.message || ''));
   const codec = (/Video: (\w+)/.exec(probeOut) || [])[1] || 'h264';
   const tenBit = /Video: [^\n]*(p10|10le)/.test(probeOut);
   const hevc = codec === 'hevc';
@@ -190,7 +191,7 @@ async function encodePiece(input, start, end, dest, fmt) {
   // (Read from a little before, then from exactly start: seeking the input straight to start while the sound is copied
   // made ffmpeg ignore the length, and the piece ran to the end of the video.)
   const pre = Math.max(0, start - 10);
-  const args = ['-loglevel', 'error', '-y', '-ss', String(pre), '-i', input, '-ss', String(start - pre), '-t', String(end - start),
+  const args = ['-loglevel', 'error', '-y', ...protocolArgs(input), '-ss', String(pre), '-i', input, '-ss', String(start - pre), '-t', String(end - start),
     '-map', '0:v?', '-map', '0:a?', '-map', '0:s?'].concat(fmt === 'matroska' ? ['-map', '0:t?'] : [], ['-c', 'copy'], v,
     ['-map_metadata', '0', '-map_chapters', '-1', '-f', fmt, dest]);
   await ffmpeg(args, 3600000);
@@ -213,11 +214,11 @@ async function writePiece(file, start, end, dest) {
     return checkLength(dest, end - start);
   }
   const want = start > 0.05 ? 1 : 0; // which segment is this piece
-  const pattern = dest + '.part%d.' + ext;
+  const pattern = dest.replace(/%/g, '%%') + '.part%d.' + ext;
   const made = (k) => dest + '.part' + k + '.' + ext;
   // (-copyts: the cut times are the video's own. Without it ffmpeg first shifts a video that starts at 0.058 s to 0, a
   // keyframe at 28.128 comes before the cut asked for at 28.108, and the cut slips to the next keyframe, 2.5 s on.)
-  const args = ['-loglevel', 'error', '-y', '-copyts', '-i', file,
+  const args = ['-loglevel', 'error', '-y', '-copyts', ...protocolArgs(file), '-i', file,
     '-map', '0:v?', '-map', '0:a?', '-map', '0:s?'].concat(fmt === 'matroska' ? ['-map', '0:t?'] : [], [
     '-c', 'copy', '-map_metadata', '0', '-map_chapters', '-1',
     '-f', 'segment', '-segment_format', fmt, '-reset_timestamps', '1']);
@@ -249,7 +250,7 @@ async function writePiece(file, start, end, dest) {
 }
 /** How long a file's picture is (copied through, not decoded; a subtitle track can run on past it). */
 async function videoLen(file) {
-  const log = await ffmpeg(['-loglevel', 'info', '-i', file, '-map', '0:v:0', '-c', 'copy', '-f', 'null', '-'], 300000);
+  const log = await ffmpeg(['-loglevel', 'info', ...protocolArgs(file), '-i', file, '-map', '0:v:0', '-c', 'copy', '-f', 'null', '-'], 300000);
   const all = [...log.matchAll(/time=(\d+):(\d+):([\d.]+)/g)];
   const m = all[all.length - 1];
   return m ? +m[1] * 3600 + +m[2] * 60 + +m[3] : probe.duration(file);
@@ -273,12 +274,12 @@ async function writePieces(input, secs, pieces, dir, ext) {
   const bounds = [];
   pieces.forEach((p) => { if (p.start > 0.05) bounds.push(p.start); if (!secs || p.end < secs - 0.05) bounds.push(p.end); });
   const times = [...new Set(bounds.map((t) => +t.toFixed(3)))].sort((a, b) => a - b);
-  const args = ['-loglevel', 'error', '-y', '-copyts', '-i', input, // (-copyts: see writePiece)
+  const args = ['-loglevel', 'error', '-y', '-copyts', ...protocolArgs(input), '-i', input, // (-copyts: see writePiece)
     '-map', '0:v?', '-map', '0:a?', '-map', '0:s?'].concat(fmt === 'matroska' ? ['-map', '0:t?'] : [], [
     '-c', 'copy', '-map_metadata', '0', '-map_chapters', '-1',
     '-f', 'segment', '-segment_format', fmt, '-reset_timestamps', '1']);
   if (times.length) args.push('-segment_times', times.map((t) => Math.max(0, t - 0.02).toFixed(3)).join(','));
-  args.push(path.join(dir, 'part%d.' + ext));
+  args.push(path.join(dir.replace(/%/g, '%%'), 'part%d.' + ext));
   await ffmpeg(args, 3600000);
   const out = [];
   for (const p of pieces) {

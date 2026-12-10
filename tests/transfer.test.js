@@ -20,6 +20,12 @@ const ok = (m) => { passed++; console.log('  ✓ ' + m); };
 // ---- The small helpers ----
 assert.strictEqual(T.winSafe('Who: Me? *now*.'), 'Who_ Me_ _now_');
 assert.strictEqual(T.winSafe('CON.txt'), '_CON.txt');
+assert.strictEqual(T.winSafe('CON .txt'), '_CON .txt');
+assert.strictEqual(T.winSafe('CON' + ' '.repeat(237) + 'x'), '_CON');
+assert.strictEqual(T.winSafe('a'.repeat(238) + '.x'), 'a'.repeat(238));
+assert.strictEqual(T.winSafe('..'), '_');
+assert.strictEqual(T.winSafe('a/b'), 'a_b');
+assert.ok(T.safeRemoteEntry('normal.mkv') && !T.safeRemoteEntry('..') && !T.safeRemoteEntry('.') && !T.safeRemoteEntry('a/b') && !T.safeRemoteEntry('../../evil') && !T.safeRemoteEntry('a\0b'));
 assert.strictEqual(T.cleanName(' New Folder '), 'New Folder');
 ['', '.', '..', 'a/b', 'a\\b', 'x\ny'].forEach((n) => assert.strictEqual(T.cleanName(n), '', JSON.stringify(n)));
 const taken = new Set(['Movie (2).mkv']);
@@ -210,11 +216,41 @@ ok('names made safe for Windows, Keep Both names, “same size and date”, the 
     const del = await call('shelf:xferDelete', ['/mnt/media/Movies/Newer Stuff', '/mnt/media/Movies/Fast.mkv']);
     assert.deepStrictEqual(del, { deleted: 2, failed: [] });
     assert.ok(![...slow.dirs].some((d) => d.includes('Newer Stuff')) && !slow.files.has('/srv/disk1/Movies/Fast.mkv'));
-    for (const p of ['/mnt/media/Movies', '/mnt', '/', '/home/me', '/mnt/media/TV']) await assert.rejects(call('shelf:xferDelete', [p]), /\[FOLDER\]/, p);
+    for (const p of ['/mnt/media/Movies', '/mnt/media', '/mnt', '/', '/home/me', '/mnt/media/TV']) await assert.rejects(call('shelf:xferDelete', [p]), /\[FOLDER\]/, p);
     await assert.rejects(call('shelf:xferRename', '/mnt/media', 'Movies', 'Films'), /\[FOLDER\]/);
+    await assert.rejects(call('shelf:xferRename', '/mnt', 'media', 'other'), /\[FOLDER\]/);
+    await assert.rejects(call('shelf:xferRmdir', 'server', '/mnt/media'), /\[FOLDER\]/);
     await assert.rejects(call('shelf:xferMkdir', 'pc', process.env.SystemRoot || 'C:\\Windows', 'x'), /\[FOLDER\]/);
     if (process.platform === 'win32') await assert.rejects(call('shelf:xferPlan', 'down', ['/mnt/media/Movies/Charade.mkv'], process.env.SystemRoot || 'C:\\Windows'), /\[FOLDER\]/);
     ok('New Folder, Rename and Delete on the server; never the library folders, home, or the main folders; never into Windows’ own folders');
+
+    // ---- Hostile SFTP readdir entries (slashes / .. / NUL) are ignored ----
+    {
+      const unlinked = [], rmdired = [];
+      const dirAttr = { isDirectory: () => true, isFile: () => false, isSymbolicLink: () => false, size: 0, mtime: 0 };
+      const fileAttr = { isDirectory: () => false, isFile: () => true, isSymbolicLink: () => false, size: 5, mtime: 0 };
+      const hostile = {
+        p: (fn) => new Promise((res, rej) => fn((e, v) => (e ? rej(e) : res(v)))),
+        sftp: {
+          lstat: (p, cb) => cb(null, p === '/srv/dir' ? dirAttr : fileAttr),
+          readdir: (p, cb) => cb(null, [
+            { filename: '.', attrs: dirAttr }, { filename: '..', attrs: dirAttr },
+            { filename: '../../Movies/Keep.mkv', attrs: fileAttr },
+            { filename: 'sub/escape.mkv', attrs: fileAttr },
+            { filename: 'bad\0name.mkv', attrs: fileAttr },
+            { filename: 'ok.mkv', attrs: fileAttr }
+          ]),
+          rmdir: (p, cb) => { rmdired.push(p); cb(null); }
+        },
+        unlink: async (p) => { unlinked.push(p); }
+      };
+      const listed = await T.listRemote(hostile, '/srv/dir');
+      assert.deepStrictEqual(listed.map((e) => e.name), ['ok.mkv']);
+      await T.removeRemote(hostile, ['/srv/dir'], null, (e) => String(e));
+      assert.deepStrictEqual(unlinked, ['/srv/dir/ok.mkv']);
+      assert.deepStrictEqual(rmdired, ['/srv/dir']);
+      ok('hostile SFTP directory entries with slashes, ".." or NUL are ignored on list and delete');
+    }
 
     xfer.close();
     if (shared) shared.close();

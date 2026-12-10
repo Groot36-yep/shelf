@@ -10,6 +10,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
+const { protocolArgs } = require('./ffproto');
 
 function create(o) {
   // o: { whisperDir, ffmpeg (path), threads? }
@@ -44,7 +45,7 @@ function create(o) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shelf-listen-'));
     try {
       const wav = path.join(dir, 'a.wav'), base = path.join(dir, 'a');
-      await run(o.ffmpeg, ['-hide_banner', '-loglevel', 'error', '-nostdin', '-ss', String(Math.max(0, from)), '-t', String(secs), '-i', src,
+      await run(o.ffmpeg, ['-hide_banner', '-loglevel', 'error', '-nostdin', ...protocolArgs(src), '-ss', String(Math.max(0, from)), '-t', String(secs), '-i', src,
         '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', '-y', wav], 120000);
       if (!fs.existsSync(wav) || fs.statSync(wav).size < 32000) return { text: '', lines: [] }; // no sound there
       // Its first guess at each word (-bs 1 -bo 1): two to three times quicker than weighing several, and the

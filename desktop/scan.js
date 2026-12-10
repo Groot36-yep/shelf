@@ -18,6 +18,7 @@ const fs = require('fs');
 const fsp = fs.promises;
 const { spawn } = require('child_process');
 const hwaccel = require('./hwaccel');
+const { protocolArgs } = require('./ffproto');
 
 // Inside the packaged app these live in app.asar.unpacked (real files the OS can run).
 const unpacked = (p) => p.replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
@@ -55,7 +56,7 @@ const TW = 96, TH = 72, RATE = 2; // tiny grey thumbnails, 2 per second
 // moment straight after a fade where Phineas and Ferb's "Voyage to the Bottom of Buford" card is.)
 async function thumbnails(file, from, len) {
   const seek = ['-ss', String(Math.max(0, from)), '-t', String(len)];
-  const run = (input, vf) => runCapture(ffmpegPath(), ['-hide_banner', '-loglevel', 'error', '-nostdin'].concat(input, seek, ['-i', file,
+  const run = (input, vf) => runCapture(ffmpegPath(), ['-hide_banner', '-loglevel', 'error', '-nostdin'].concat(protocolArgs(file), input, seek, ['-i', file,
     '-an', '-sn', '-dn', '-vf', vf, '-f', 'rawvideo', '-']), 240000, TW * TH * RATE * 700);
   const plan = await hwaccel.thumbPlan(file, RATE, TW, TH).catch(() => null);
   if (plan) {
@@ -105,7 +106,7 @@ function quietGaps(file, from, len) {
   return new Promise((resolve) => {
     let err = '', child;
     try {
-      child = spawn(ffmpegPath(), ['-hide_banner', '-nostats', '-nostdin', '-ss', String(Math.max(0, from)), '-t', String(len), '-i', file,
+      child = spawn(ffmpegPath(), ['-hide_banner', '-nostats', '-nostdin', ...protocolArgs(file), '-ss', String(Math.max(0, from)), '-t', String(len), '-i', file,
         '-vn', '-sn', '-dn', '-af', 'silencedetect=n=-45dB:d=0.4', '-f', 'null', '-'], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
     } catch (e) { return resolve([]); }
     const timer = setTimeout(() => child.kill(), 60000);
@@ -342,7 +343,7 @@ function turnedHalf(plane, W, h, deg) {
 async function frameVariants(file, t, full, width) {
   const W = width || 480;
   const raw = await runCapture(ffmpegPath(), [
-    '-hide_banner', '-loglevel', 'error', '-nostdin', '-ss', String(Math.max(0, t)), '-i', file,
+    '-hide_banner', '-loglevel', 'error', '-nostdin', ...protocolArgs(file), '-ss', String(Math.max(0, t)), '-i', file,
     '-frames:v', '1', '-an', '-sn', '-dn', '-vf', `scale=${W}:-2,format=gbrp`, '-f', 'rawvideo', '-'
   ], 60000, 40e6);
   const plane = raw.length / 3, h = Math.round(plane / W);

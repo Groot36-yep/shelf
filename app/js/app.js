@@ -172,11 +172,15 @@
   }
   on('activityStop', 'click', function () { var top = jobs.filter(function (j) { return j.shown; }).pop(); if (top && top.stop) { top.stop(); top.stop = null; syncActivity(); } });
   // Heavier work: show what's happening first (it gets painted), then do it.
+  function workErr(e) { toast('Something went wrong: ' + ((e && e.message) || e)); }
   function work(label, fn) {
     var job = busy(label);
-    return new Promise(function (resolve) {
+    return new Promise(function (resolve, reject) {
       requestAnimationFrame(function () { setTimeout(function () {
-        Promise.resolve().then(fn).then(resolve, function (e) { toast('Something went wrong: ' + (e && e.message || e)); resolve(); }).then(job.done);
+        Promise.resolve().then(fn).then(
+          function (v) { job.done(); resolve(v); },
+          function (e) { job.done(); reject(e); }
+        );
       }, 0); });
     });
   }
@@ -1089,7 +1093,7 @@
     else if (e.key === 'Enter' || e.key === 'y') { e.preventDefault(); var b = card.querySelector('.rv-right, .rv-acts .pill-primary'); if (b) b.click(); }
     else if (e.key === 'f' || e.key === 'F') { e.preventDefault(); var v = itemById(card.dataset.id); if (v && canLook(v)) rvFix(v); }
   });
-  function setNumbering(c, mode) { numbering[showIdKey(c)] = mode; work('Working out the episodes…', function () { return resolveShow(c); }).then(render); }
+  function setNumbering(c, mode) { numbering[showIdKey(c)] = mode; work('Working out the episodes…', function () { return resolveShow(c); }).then(render, workErr); }
 
   // ---------- Shows on the left: pick one to see just its files ----------
   function renderShows() {
@@ -1985,7 +1989,7 @@
     if (!changed) return false;
     showChoices = Object.assign({}, step.snap.showChoices);
     var list = Object.keys(shows).map(function (k) { return shows[k]; });
-    work('Putting it back…', function () { return Promise.all(list.map(resolveShow)); }).then(render);
+    work('Putting it back…', function () { return Promise.all(list.map(resolveShow)); }).then(render, workErr);
     render();
     toast('Undone: ' + step.label + '.');
     return true;
@@ -2934,7 +2938,7 @@
       var es = ep.entries || [];
       return { kind: 'apart', title: 'This file holds ' + es.length + ' separate episodes',
         text: joinAnd(names(es)) + ' aren’t next to each other in the episode list, so Plex needs a separate file for each. Shelf can split it for you, without re-encoding.',
-        actions: (canLook(v) ? [{ label: 'Split into ' + es.length + ' Files', run: function () { return work('Finding where to split…', function () { return autoSplit(v, es); }); } }] : []).concat(look) };
+        actions: (canLook(v) ? [{ label: 'Split into ' + es.length + ' Files', run: function () { return work('Finding where to split…', function () { return autoSplit(v, es); }).catch(workErr); } }] : []).concat(look) };
     }
     if (!item.epBlock) return null;
     var note = item.epProblem || '';
@@ -3050,7 +3054,7 @@
     v.manualEp = { season: first.season, number: first.number, end: inRow(srt) && last.number > first.number ? last.number : null, name: P.joinNames(clean), entries: clean };
     v.split = null; v.confirmed = true;
     var c = current(v);
-    return (c ? work('Updating the name…', function () { return resolveShow(c); }).then(render) : Promise.resolve()).then(function () { if (msg) toast(msg); });
+    return (c ? work('Updating the name…', function () { return resolveShow(c); }).then(render, workErr) : Promise.resolve()).then(function () { if (msg) toast(msg); });
   }
   // The episode listed after this one (for "Two Episodes").
   function nextEntry(list, e) {
@@ -3199,7 +3203,7 @@
             v.marks = marks; v.secs = secs || v.secs; v.manualEp = null; v.split = null; v._cardsFor = null;
             // ...and teach Shelf where this show's cards are, for its other videos.
             if (v.fullPath && native.learnMarks && c) native.learnMarks(c.title, v.fullPath, (marks || []).map(function (m) { return m.t; })).catch(function () {});
-            work('Updating the episodes…', function () { return resolveShow(c); }).then(render);
+            work('Updating the episodes…', function () { return resolveShow(c); }).then(render, workErr);
           },
           mode: v.split || wantSplit || (v.episode && v.episode.needsSplit) ? 'split' : 'one',
           existing: v.split ? { pieces: v.split.pieces } : null,
@@ -3217,7 +3221,7 @@
               v.confirmed = true;
               toast('Saved: ' + nameFor(v, es));
             }
-            work('Updating the name…', function () { return resolveShow(c); }).then(render);
+            work('Updating the name…', function () { return resolveShow(c); }).then(render, workErr);
           }
         });
       });
@@ -3228,7 +3232,7 @@
   on('splitNow', 'click', function () {
     var item = itemById(selectedId); if (!item) return;
     var v = linkedVideo(item) || item;
-    work('Finding where to split…', function () { return autoSplit(v, episodeRows(v, item)); });
+    work('Finding where to split…', function () { return autoSplit(v, episodeRows(v, item)); }).catch(workErr);
   });
   on('splitByHand', 'click', function () {
     var item = itemById(selectedId); if (!item) return;
@@ -3555,5 +3559,5 @@
     scheduleRender();
     return true;
   }
-  window.Shelf = { tv: tvShows, busy: busy, addFiles: addFiles, items: function () { return items; }, selected: function () { return itemById(selectedId); }, swapFile: swapFile, setTheme: setTheme, fakeWindows: fakeWindows, _resolveAll: resolveAll, toast: toast, refresh: scheduleRender, serverChanged: serverChanged, checkUndo: checkUndo, music: music };
+  window.Shelf = { tv: tvShows, busy: busy, addFiles: addFiles, items: function () { return items; }, selected: function () { return itemById(selectedId); }, swapFile: swapFile, setTheme: setTheme, fakeWindows: fakeWindows, _resolveAll: resolveAll, _work: work, _fixPlexOrder: fixPlexOrder, toast: toast, refresh: scheduleRender, serverChanged: serverChanged, checkUndo: checkUndo, music: music };
 })();

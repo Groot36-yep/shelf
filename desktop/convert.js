@@ -54,7 +54,7 @@ async function toSmaller(source, target, format) {
   const tmp = path.join(path.dirname(target), '.shelf-convert-' + process.pid + '-' + Date.now() + '.' + f.ext);
   try {
     // Sound only (tags and cover are copied afterwards, exactly).
-    await run(['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-i', source, '-map', '0:a:0', '-map_metadata', '-1', '-vn'].concat(f.args, [tmp]));
+    await run(['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-protocol_whitelist', 'file', '-i', source, '-map', '0:a:0', '-map_metadata', '-1', '-vn'].concat(f.args, [tmp]));
     const after = tags.read(tmp);
     if (!after.ok || Math.abs(after.duration - before.duration) > 1.5) throw new Error('The converted song came out a different length, so it wasn’t used.');
     await tags.copyAll(source, tmp);

@@ -59,6 +59,22 @@ async function check(name, fn) { await fn(); passed++; console.log('  ✓ ' + na
     const len = (f) => Number(/Duration: (\d+):(\d+):([\d.]+)/.exec(require('child_process').spawnSync(FF, ['-i', f], { encoding: 'utf8' }).stderr).slice(1).reduce((t, x, i) => t + x * [3600, 60, 1][i], 0));
     assert.ok(Math.abs(len(one) - 67.5) < 0.2 && Math.abs(len(two) - 62.5) < 0.3, len(one) + ' + ' + len(two));
   });
+  await check('paths containing % (e.g. 100% Wolf) split cleanly without breaking segment templates', async () => {
+    const pctDir = path.join(tmp, '100% Wolf');
+    fs.mkdirSync(pctDir, { recursive: true });
+    // Video with keyframes every 2 s so writePiece uses the lossless segment muxer path.
+    const kf = path.join(pctDir, 'src.mkv');
+    execFileSync(FF, ['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=160x90:r=24:d=12',
+      '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '48', '-keyint_min', '48', '-sc_threshold', '0', kf]);
+    const dest = path.join(pctDir, '100% Wolf - S01E01.mkv');
+    await split.writePiece(kf, 0, 6, dest);
+    assert.ok(fs.existsSync(dest), 'writePiece created file in % folder');
+    const outDir = path.join(pctDir, 'out %s dir');
+    fs.mkdirSync(outDir, { recursive: true });
+    const pieces = await split.writePieces(kf, 12, [{ start: 0, end: 6 }, { start: 6, end: 12 }], outDir, 'mkv');
+    assert.strictEqual(pieces.length, 2);
+    assert.ok(pieces.every((p) => fs.existsSync(p)), 'writePieces created files in % folder');
+  });
   fs.rmSync(tmp, { recursive: true, force: true });
   console.log(passed + ' split checks passed');
 })().catch((e) => { console.error('FAIL', e.message); process.exit(1); });

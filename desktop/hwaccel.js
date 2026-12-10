@@ -12,6 +12,7 @@
 'use strict';
 
 const { spawn } = require('child_process');
+const { protocolArgs } = require('./ffproto');
 
 const unpacked = (p) => p.replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
 const ffmpegPath = () => unpacked(require('ffmpeg-static'));
@@ -54,7 +55,7 @@ function methods() {
 const infoCache = new Map();
 async function videoInfo(file) {
   if (infoCache.has(file)) return infoCache.get(file);
-  const out = await ffmpegErr(['-hide_banner', '-nostdin', '-i', file]);
+  const out = await ffmpegErr(['-hide_banner', '-nostdin', ...protocolArgs(file), '-i', file]);
   const info = parseInfo(out);
   if (infoCache.size > 200) infoCache.clear();
   infoCache.set(file, info);
