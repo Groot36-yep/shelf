@@ -17,7 +17,13 @@ const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 const S = require('./server');
+const { XferPool, STRIPE_MIN } = require('./xferpool');
 const { VIDEO_EXT, SUB_EXT, AUDIO_EXT, LYRICS_EXT } = require('../app/js/parser.js');
+
+async function eachLimit(list, n, fn) {
+  let i = 0;
+  await Promise.all(Array.from({ length: Math.min(n, list.length) }, async () => { while (i < list.length) { const k = i++; await fn(list[k], k); } }));
+}
 
 const WANTED = new Set(VIDEO_EXT.concat(SUB_EXT, AUDIO_EXT, LYRICS_EXT, ['jpg'])); // (jpg: an album's cover.jpg)
 const TOPS = ['Movies', 'TV Shows', 'Music'];
@@ -66,6 +72,7 @@ function setup(ctx) {
 
   // ---- Connecting ----
   let session = null, idle = null, opening = null, holds = 0; // holds: jobs using the connection right now
+  const pool = new XferPool();
   async function open() {
     clearTimeout(idle);
     if (session && !session.closed) return session;
@@ -85,7 +92,7 @@ function setup(ctx) {
   }
   function later() {
     clearTimeout(idle);
-    idle = setTimeout(() => { if (queue.snapshot().running || holds) return later(); if (session) session.close(); session = null; }, 45000);
+    idle = setTimeout(() => { if (queue.snapshot().running || holds) return later(); if (session) session.close(); session = null; pool.close().catch(() => {}); }, 45000);
   }
   async function withSession(fn) { const s = await open(); holds++; try { return await fn(s); } finally { holds--; later(); } }
 
@@ -272,6 +279,7 @@ function setup(ctx) {
   function forgetAll() {
     queue.stop();
     if (session) { session.close(); session = null; }
+    pool.close().catch(() => {});
     pending = null; fzList = [];
     Object.keys(SECRET_FILES).forEach((n) => setSecret(n, ''));
     saveCfg(null);
@@ -331,14 +339,14 @@ function setup(ctx) {
     const plan = { files: files.length, missing, fresh: 0, same: 0, different: [], partial: 0, bytes: 0, free: null, room: true };
     if (!go.length) return plan;
     await withSession(async (s) => {
-      for (const f of go) {
+      await eachLimit(go, 16, async (f) => {
         const st = await s.stat(f.remote).catch(() => null);
-        if (st && st.size === f.size) { plan.same++; continue; }
+        if (st && st.size === f.size) { plan.same++; return; }
         if (st) plan.different.push(path.posix.basename(f.remote));
         else plan.fresh++;
         const part = await s.stat(path.posix.join(path.posix.dirname(f.remote), '.' + path.posix.basename(f.remote) + '.shelf-part')).catch(() => null);
         if (part && part.size <= f.size) { plan.partial++; plan.bytes += f.size - part.size; } else plan.bytes += f.size;
-      }
+      });
       const c = cfg();
       const frees = await Promise.all([c.movies, c.tv, c.music].filter(Boolean).map((r) => s.free(r)));
       const known = frees.filter((x) => x != null);
@@ -365,7 +373,7 @@ function setup(ctx) {
       if (!running) run();
       return list.length;
     }
-    function stop() { stopping = true; items.length = 0; }
+    function stop() { stopping = true; items.length = 0; pool.abortAll(); }
     let tick = 0;
     const progress = () => {
       const now = Date.now();
@@ -408,6 +416,59 @@ function setup(ctx) {
       try {
         do {
           while (items.length && !stopping) {
+            // Batch consecutive small files (< 4 MiB) concurrently across warm workers.
+            if (items[0].size < STRIPE_MIN && items.length >= 2 && items[1].size < STRIPE_MIN) {
+              const batch = [];
+              while (items.length && items[0].size < STRIPE_MIN && batch.length < 32) batch.push(items.shift());
+              phase = 'connect'; emit({ kind: 'progress' });
+              let s0;
+              try { s0 = await open(); } catch (e) {
+                const err = S.friendly(e, host());
+                for (const bf of batch) record({ local: bf.local, remote: bf.remote, error: err.message, code: err.code });
+                if (/^(HOST_|AUTH|NO_LOGIN|NO_SERVER)/.test(err.code)) { stopping = true; message = err.message; code = err.code; }
+                continue;
+              }
+              phase = 'send'; message = '';
+              await pool.runConcurrent(s0, batch, async (slot, f) => {
+                if (stopping) return;
+                cur = f;
+                const r = { local: f.local, remote: f.remote };
+                let fileBytes = 0, attempt = 0;
+                for (;;) {
+                  try {
+                    const s = await open();
+                    const there = await s.stat(f.remote);
+                    if (there && there.size === f.size) { r.ok = true; r.skipped = 'Already on your server'; bytesDone += f.size - fileBytes; break; }
+                    if (there && !f.replace) { r.skipped = 'A different file with this name is already on your server'; bytesDone += f.size - fileBytes; break; }
+                    const onB = (n) => { fileBytes += n; bytesDone += n; progress(); };
+                    let res;
+                    if (slot && slot.alive) {
+                      res = (await pool._call(slot, { op: 'upFile', local: f.local, remote: f.remote, verify: opts.verify, replace: f.replace }, onB)).res;
+                    } else {
+                      res = await s.upload(f.local, f.remote, { verify: opts.verify, replace: f.replace, stopped: () => stopping, onBytes: onB });
+                    }
+                    r.ok = true; r.checked = res.checked; touched.add(path.posix.dirname(f.remote));
+                    if (opts.tidy && res.checked === 'sha256') {
+                      try { await shell.trashItem(f.local); r.tidied = true; if (ctx.tidyDirs) await ctx.tidyDirs(path.dirname(f.local)); } catch (e) { /* kept */ }
+                    }
+                    break;
+                  } catch (e) {
+                    const err = S.friendly(e, host());
+                    if (err.code === 'STOPPED') { r.error = 'Stopped'; break; }
+                    const WAIT = [2, 5, 10, 20, 30, 60];
+                    const retry = (err.code === 'LOST' || err.code === 'UNREACHABLE' || err.code === 'BAD_COPY') && attempt < WAIT.length && !stopping;
+                    if (err.code === 'LOST' || err.code === 'UNREACHABLE') { if (session) { session.close(); session = null; } pool.close().catch(() => {}); }
+                    if (!retry) { r.error = err.message; r.code = err.code; if (/^(HOST_|AUTH|NO_LOGIN|NO_SERVER)/.test(err.code)) { stopping = true; message = err.message; code = err.code; } break; }
+                    attempt++;
+                    bytesDone -= fileBytes; fileBytes = 0;
+                    await new Promise((ok) => setTimeout(ok, WAIT[attempt - 1] * 1000));
+                  }
+                }
+                record(r);
+              });
+              cur = null;
+              continue;
+            }
             cur = items.shift();
             const f = cur; const r = { local: f.local, remote: f.remote };
             let fileBytes = 0, attempt = 0, handed = false;
@@ -419,7 +480,7 @@ function setup(ctx) {
                 if (there && there.size === f.size) { r.ok = true; r.skipped = 'Already on your server'; bytesDone += f.size - fileBytes; break; }
                 if (there && !f.replace) { r.skipped = 'A different file with this name is already on your server'; bytesDone += f.size - fileBytes; break; }
                 phase = 'send'; message = '';
-                const t = await s.upload(f.local, f.remote, {
+                const t = await pool.upload(s, f.local, f.remote, {
                   verify: opts.verify, replace: f.replace, stopped: () => stopping, later: true,
                   onBytes: (n) => { fileBytes += n; bytesDone += n; progress(); }
                 });
@@ -432,6 +493,7 @@ function setup(ctx) {
                 const WAIT = [2, 5, 10, 20, 30, 60];
                 const retry = (err.code === 'LOST' || err.code === 'UNREACHABLE') && attempt < WAIT.length && !stopping;
                 if (session) { session.close(); session = null; }
+                pool.close().catch(() => {});
                 if (!retry) { r.error = err.message; r.code = err.code; if (/^(HOST_|AUTH|NO_LOGIN|NO_SERVER)/.test(err.code)) { stopping = true; message = err.message; code = err.code; } break; }
                 attempt++;
                 bytesDone -= fileBytes; fileBytes = 0;
@@ -477,7 +539,7 @@ function setup(ctx) {
   });
   handle('shelf:sendStop', async () => { queue.stop(); return true; });
 
-  return { forgetAll, close: () => { queue.stop(); if (session) session.close(); }, withSession, connect: dial, cfg, getSecret, handle };
+  return { forgetAll, close: () => { queue.stop(); if (session) { session.close(); session = null; } pool.close().catch(() => {}); }, withSession, connect: dial, cfg, getSecret, handle };
 }
 
 module.exports = { setup, SECRET_FILES };
