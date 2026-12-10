@@ -245,6 +245,37 @@ const spare = [{ season: 4, number: 30, name: 'SpongeBob SpareParts' }, { season
 eq(P.matchCardText(['nickelodeon', 'SpongeBob SquarePants'], spare, [], 'SpongeBob SquarePants'), null, 'the "SpongeBob SquarePants" logo is not "SpongeBob SpareParts"');
 eq((P.matchCardText(['SPONGEBOB SPAREPARTS'], spare, [], 'SpongeBob SquarePants') || {}).entry, spare[0], '…the episode\'s own card still is');
 
+// One-word-plus-single-letter titles ("I ♥ Dancing" -> "i" + "dancing") must not match inside longer jumbles
+// like "Y= aLiy @& RDaNCiNGE" on "Slimy Dancing", while the real "I ♥ Dancing" card ("DANCING") still matches.
+const sbRound2 = [
+  { season: 5, number: 5, name: 'The Krusty Sponge' },
+  { season: 5, number: 17, name: 'Slimy Dancing' },
+  { season: 5, number: 20, name: 'The Krusty Plate' },
+  { season: 5, number: 29, name: 'The Inmates of Summer' },
+  { season: 6, number: 13, name: 'House Fancy' },
+  { season: 7, number: 2, name: 'I ♥ Dancing' },
+  { season: 14, number: 4, name: 'UpWard' }
+];
+const sbIn5 = sbRound2.filter((e) => Math.abs(e.season - 5) <= 1);
+const sbIn6 = sbRound2.filter((e) => Math.abs(e.season - 6) <= 1);
+const sbIn7 = sbRound2.filter((e) => Math.abs(e.season - 7) <= 1);
+eq(P.matchCardText(['Y= aLiy @& RDaNCiNGE'], sbRound2, [], 'SpongeBob SquarePants', sbIn5), null, '"Slimy Dancing" jumble does not match "I ♥ Dancing"');
+eq(((P.matchCardText(['Y= aLiy @& RDaNCiNGE', 'Stimy DaNciNG'], sbRound2, [], 'SpongeBob SquarePants', sbIn5) || {}).entry || {}).name, 'Slimy Dancing', '"Slimy Dancing" still wins once its words are read');
+eq(((P.matchCardText(['LX on \\CIkL', 'DANCING'], sbRound2, [], 'SpongeBob SquarePants', sbIn7) || {}).entry || {}).name, 'I ♥ Dancing', 'real "I ♥ Dancing" card (drawn heart icon) still matches');
+// A single reading cloned by letterized() ("(U0" -> "CUO") must not count as two readings for a one-word title,
+// and "UDWARD'S" must not fuzzily match "UpWard".
+eq(P.matchCardText(["BATHROOM | UDWARD'S | b (U0 NOT ENTEX | D ub"], sbRound2, [], 'SpongeBob SquarePants', sbIn6), null, 'single reading with digit-letter clone does not match "UpWard"');
+eq(((P.matchCardText(['UPWARD'], sbRound2, [], 'SpongeBob SquarePants') || {}).entry || {}).name, 'UpWard', 'real "UpWard" card still matches');
+// Loose zero-word near-matches (< 0.65) where even the first real word's initial letter is absent are chance.
+eq(P.matchCardText(['i bye NANCY NF Z'], sbRound2, [sbRound2[4]], 'SpongeBob SquarePants', sbIn6), null, '"i bye NANCY NF Z" does not match "House Fancy"');
+eq(P.matchCardText(['Patchy the Pirate Presents'], sbRound2, [sbRound2[3]], 'SpongeBob SquarePants', sbIn5), null, '"Patchy the Pirate Presents" does not match "The Inmates of Summer"');
+// A clear match isn't vetoed by a zero-word near rival that shares a common word ("The Krusty Plate" vs "The Krusty Sponge").
+eq(((P.matchCardText(['THE KRUSTY SPONGc'], sbRound2, [sbRound2[2]], 'SpongeBob SquarePants', sbIn5) || {}).entry || {}).name, 'The Krusty Sponge', 'clear "The Krusty Sponge" isn\'t vetoed by zero-word near rival "The Krusty Plate"');
+// Learned notTitle words unrelated to a frame do not disturb cached results, while a present credit word still filters.
+const stormList = [{ season: 4, number: 35, name: 'Imperfect Storm' }];
+eq(((P.matchCardText(['IMPERFECT STORY'], stormList, [], 'Phineas and Ferb', null, ['nickelodeon']) || {}).entry || {}).name, 'Imperfect Storm', 'unrelated notTitle keeps match');
+eq(P.matchCardText(['IMPERFECT STORY'], stormList, [], 'Phineas and Ferb', null, ['story']), null, 'present notTitle word filters out credit slip');
+
 // ---- The lettering on its own (desktop/scan.js) ----
 {
   const S = require('../desktop/scan.js');

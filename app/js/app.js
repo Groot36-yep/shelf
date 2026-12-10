@@ -2308,9 +2308,11 @@
     }
     if (how === 'card') {
       if (v.episode.sure || !needsReview(v)) return false;
+      // Never skip Deep Scan on an unclear split (needsSplit with !clear means at least one card was read weakly).
+      if (v.episode.needsSplit) return true;
       var es = v.episode.entries || [];
-      // Every part already has a card read (only asking due to season mismatch or non-adjacent episodes to split).
-      if (es.length && es.every(function (e) { return e.card != null; }) && (v.episode.needsSplit || !v.cardParts || es.length >= v.cardParts || v.episode.season !== v.parsed.season)) return false;
+      // Every part already has a card read (only asking due to season mismatch, e.g. release numbered S08 vs TMDB S07).
+      if (es.length && es.every(function (e) { return e.card != null; }) && (!v.cardParts || es.length >= v.cardParts || v.episode.season !== v.parsed.season)) return false;
       return true;
     }
     return true;

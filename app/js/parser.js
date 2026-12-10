@@ -772,10 +772,10 @@
   function codes(s) { var a = new Uint8Array(s.length); for (var i = 0; i < s.length; i++) { var c = s.charCodeAt(i); a[i] = c < 128 ? c : 127; } return a; }
   // Fewest edits to turn `t` into some stretch of `s` (approximate substring search).
   var fbPrev = new Float32Array(64), fbCur = new Float32Array(64);
-  function fuzzyFind(t, s) {
-    var n = t.length;
+  function fuzzyFindCodes(tc, s) {
+    var n = tc.length;
     if (n + 1 > fbPrev.length) { fbPrev = new Float32Array(n + 1); fbCur = new Float32Array(n + 1); }
-    var tc = codes(t), prev = fbPrev, cur = fbCur, best = n;
+    var prev = fbPrev, cur = fbCur, best = n;
     for (var i = 0; i <= n; i++) prev[i] = i;
     for (var j = 0; j < s.length; j++) {
       var sj = s.charCodeAt(j); if (sj > 127) sj = 127;
@@ -789,6 +789,7 @@
     }
     return best;
   }
+  function fuzzyFind(t, s) { return fuzzyFindCodes(codes(t), s); }
   // Words of a title or a reading, lower-case, without accents or apostrophes ("SpongeBob's" → "spongebobs").
   function cardWords(s) {
     return String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/&/g, ' and ').replace(/['’`]/g, '')
@@ -852,7 +853,7 @@
   // How much of a title's words appear in what was read. Readings of the same frame are pooled: one
   // version may catch "SPONGEBOB'S", another "LAST", another "STAND".
   // found (optional): the title's real words that were read are added to it (to compare two titles' evidence).
-  function wordScore(title, tokens, blob, perReading, found, clean) {
+  function wordScore(title, tokens, blob, perReading, found, clean, perReadingSrc) {
     var ws = cardWords(title).filter(function (w, i, a) { return a.indexOf(w) === i; }); // "Mine … Mine" counts once
     var hit = ws.map(function (w) { return wordHit(w, tokens, blob); });
     // A title with only one short real word ("Not Normal", "Pickles") rests on that word alone,
@@ -865,27 +866,36 @@
     if (real.length === 1 && CARD_EVERYDAY[real[0]]) return 0;
     if (real.length === 1) {
       var w1 = real[0], j1 = ws.indexOf(w1);
-      var homes = perReading.filter(function (rt) { var h = wordHit(w1, rt); return h === 1 || h === 'weak' || h >= 0.5; });
+      var homes = [], homeSrc = {};
+      perReading.forEach(function (rt, idx) {
+        var h = wordHit(w1, rt);
+        if (h === 1 || h === 'weak' || h >= 0.5) {
+          homes.push({ rt: rt, idx: idx });
+          homeSrc[perReadingSrc ? perReadingSrc[idx] : idx] = 1;
+        }
+      });
       // (On its own means read exactly there: one letter off, once, among a frame's many readings is chance — "pater" in
       // "} 1) CET pater" was "The Paper" in a Patchy the Pirate scene. One letter off counts when two readings have it.)
-      var alone = homes.some(function (rt) {
+      var alone = homes.some(function (hm) {
+        var rt = hm.rt, idx = hm.idx;
         if (rt.length > 3 || rt.indexOf(w1) < 0) return false;
         if (!clean) return true;
-        var idx = perReading.indexOf(rt), raw = idx >= 0 ? clean[idx] : '';
+        var raw = clean[idx] || '';
         if (!raw) return true;
         var nonSp = raw.replace(/\s+/g, '').length, alnum = raw.replace(/[^a-z0-9]/gi, '').length;
         return cardWords(raw).length <= 3 && (!nonSp || alnum >= nonSp * 0.65);
       });
-      if (!alone && homes.length < 2) hit[j1] = 0;
+      if (!alone && Object.keys(homeSrc).length < 2) hit[j1] = 0;
       // ...and even a long one-word title allows only about one slip per four letters.
       else if (w1.length >= 9 && !tokens.some(function (t) { var cap1 = Math.floor(w1.length / 4); return Math.abs(t.length - w1.length) <= cap1 && editDist(w1, t, cap1) <= cap1; })) hit[j1] = 0;
     }
     if (real.length === 1 && real[0].length <= 8) {
       var only = real[0], i0 = ws.indexOf(only);
       // (Run together with other words, it's looked for inside one word the reader read, not across two: "Sou DwArd",
-      // a half-read Squidward, holds "udward", one letter from "UpWard", only once its two words are joined.)
+      // a half-read Squidward, holds "udward", one letter from "UpWard", only once its two words are joined — and
+      // "UDWARD'S" / "SOUIDWARD'S" alone mustn't match a short word fuzzily buried inside it either.)
       var close = only.length <= 5 ? hit[i0] : tokens.some(function (t) { return Math.abs(t.length - only.length) <= 1 && editDist(only, t, 1) <= 1; }) ||
-        tokens.some(function (t) { return t.length > only.length && fuzzyFind(only, t) <= 1; });
+        tokens.some(function (t) { return t.length > only.length && t.indexOf(only) >= 0; });
       if (!close || close === 'weak') hit[i0] = 0;
     }
     // A 4-letter word with one wrong letter only counts when another word of the title was read
@@ -1102,12 +1112,27 @@
     return matchCardTextAll(texts, inSeason, near && near.filter(function (e) { return inSeason.indexOf(e) >= 0; }), show, nt);
   }
   function matchCardTextAll(texts, entries, near, show, nt) {
-    var key = JSON.stringify(texts) + '\u0002' + listKey(entries || []) + '\u0002' + (near ? listKey(near) : '-') + '\u0002' + (show || '') + (nt ? '\u0002' + Object.keys(nt).join(' ') : '');
+    // Only words from `nt` that actually occur in these readings can affect the match; keying the cache by those
+    // avoids invalidating every earlier video's cached readings each time `notTitle` learns a new word.
+    var activeNt = null, ntKey = '';
+    if (nt) {
+      var rawArr = Array.isArray(texts) ? texts : [texts];
+      var present = {};
+      for (var ti = 0; ti < rawArr.length; ti++) {
+        var rw = cardWords(rawArr[ti]);
+        for (var wi = 0; wi < rw.length; wi++) if (nt[rw[wi]]) present[rw[wi]] = 1;
+        var lt = letterized(rawArr[ti]);
+        if (lt) { var lw = cardWords(lt); for (var li = 0; li < lw.length; li++) if (nt[lw[li]]) present[lw[li]] = 1; }
+      }
+      var aks = Object.keys(present);
+      if (aks.length) { aks.sort(); activeNt = present; ntKey = '\u0002' + aks.join(' '); }
+    }
+    var key = JSON.stringify(texts) + '\u0002' + listKey(entries || []) + '\u0002' + (near ? listKey(near) : '-') + '\u0002' + (show || '') + ntKey;
     if (cardMemo.has(key)) {
       var hit = cardMemo.get(key);
       return hit && { entry: entries[hit.i], score: hit.score, longer: hit.l >= 0 ? entries[hit.l] : null, lead: hit.lead, words: hit.words };
     }
-    var res = matchCardTextNow(texts, entries, near, show, nt);
+    var res = matchCardTextNow(texts, entries, near, show, activeNt);
     // "SpongeBob SquarePants" on the logo is one letter-pair away from the episode "SpongeBob SpareParts": a
     // reading that fits the show's name at least as well as the title is the logo, not that episode's card.
     var fit = function (name) {
@@ -1129,7 +1154,7 @@
     // A title whose only real words are the show's own ("To SquarePants or Not to SquarePants") is on the logo at the end
     // of every opening: it's that title only when the whole of it is read, letter for letter, small words and all.
     if (res && show && own.length && own.every(function (w) { return cardWords(show).indexOf(w) >= 0; }) && fit(res.entry.name) > 0.15) res = null;
-    if (cardMemo.size > 5000) cardMemo.clear();
+    if (cardMemo.size > 20000) cardMemo.clear();
     cardMemo.set(key, res && { i: entries.indexOf(res.entry), score: res.score, l: res.longer ? entries.indexOf(res.longer) : -1, lead: res.lead, words: res.words });
     return res;
   }
@@ -1242,6 +1267,33 @@
     }
     return y !== s ? y : null;
   }
+  // Precompute normalized title tables once per (entries, show) so matchCardTextNow doesn't re-normalize 600+ titles per frame.
+  var prepCache = new WeakMap();
+  function prepEntries(entries, show) {
+    var byShow = prepCache.get(entries);
+    if (!byShow) { byShow = {}; prepCache.set(entries, byShow); }
+    var sk = show || '';
+    if (byShow[sk]) return byShow[sk];
+    var list = [];
+    (entries || []).forEach(function (e) {
+      if (e.number == null) return;
+      var names = [e.name], ci = e.name.indexOf(': ');
+      if (ci > 0 && squash(e.name.slice(ci + 2)).length >= 8) names.push(e.name.slice(ci + 2));
+      var rest = show && afterShowName(e.name, show);
+      if (rest) names = [rest];
+      var forms = [];
+      names.forEach(function (name) {
+        var t = squash(name);
+        if (t.length < 4) return;
+        var ws = cardWords(name);
+        var oneWord = ws.filter(function (w) { return w.length >= 2 && (!CARD_STOP[w] || CARD_SHORT[w]); }).length <= 1;
+        forms.push({ name: name, t: t, tc: codes(t), ws: ws, oneWord: oneWord, maxShort: t.length + Math.max(2, Math.round(t.length * 0.3)) });
+      });
+      if (forms.length) list.push({ e: e, eWords: cardWords(e.name), forms: forms });
+    });
+    byShow[sk] = list;
+    return list;
+  }
   function matchCardTextNow(texts, entries, near, show, nt) {
     var raw = Array.isArray(texts) ? texts : [texts];
     // If multiple readings of this frame contain an opening credit line ("Story By Jim Bernstein & Jon Colton Barry"),
@@ -1258,8 +1310,8 @@
         });
       }
     });
-    var all = raw.map(dropCredits);
-    all = all.concat(all.map(letterized).filter(Boolean));
+    var all = raw.map(dropCredits), allSrc = raw.map(function (_, i) { return i; });
+    all.slice().forEach(function (x, i) { var lt = letterized(x); if (lt) { all.push(lt); allSrc.push(i); } });
     if (creditHits >= 2 && creditBag.length) {
       // Strip readings that are mostly the same garbled credit names (even when "By" was misread).
       var frameNt = nt ? Object.assign({}, nt) : {};
@@ -1277,67 +1329,66 @@
     var noisy = all.map(function (x) { return cardWords(x).length > 14; });
     var readAs = function (own) {
       var some = nt ? all.map(function (x) { return dropUsual(x, nt, own); }) : all;
-      var clean = some.filter(function (x, i) { return !noisy[i]; });
+      var clean = [], cleanSrc = [];
+      for (var ci2 = 0; ci2 < some.length; ci2++) if (!noisy[ci2]) { clean.push(some[ci2]); cleanSrc.push(allSrc[ci2]); }
       var s = clean.map(squash).filter(function (x) { return x.length >= 3; });
+      var shortS = clean.filter(function (x) { return cardWords(x).length <= 3; }).map(squash);
       var tokens = [], seenTok = {};
       var perReading = clean.map(function (x) { return cardWords(x).filter(function (w) { return w.length >= 2; }); });
       perReading.forEach(function (ws) { ws.forEach(function (w) { if (!seenTok[w]) { seenTok[w] = 1; tokens.push(w); } }); });
       some.filter(function (x, i) { return noisy[i]; }).forEach(function (x) { cardWords(x).forEach(function (w) { if (w.length >= 6 && !seenTok[w]) { seenTok[w] = 1; tokens.push(w); } }); });
-      return { clean: clean, s: s, tokens: tokens, perReading: perReading, blob: s.join(' ') };
+      return { clean: clean, cleanSrc: cleanSrc, s: s, shortS: shortS, tokens: tokens, perReading: perReading, blob: s.join(' ') };
     };
     // Most titles have none of the show's usual words: they share one reading; the few that do get their own.
     var views = { '': readAs({}) };
     if (!nt && !views[''].s.length && !views[''].tokens.length) return null;
+    var nearSet = near && near.length ? new Set(near) : null;
+    var prepped = prepEntries(entries || [], show);
     var scored = [];
-    (entries || []).forEach(function (e) {
-      if (e.number == null) return;
-      var its = {}, usual = nt ? cardWords(e.name).filter(function (w) { return nt[w]; }) : [];
-      usual.forEach(function (w) { its[w] = 1; });
-      var view = views[usual.join(' ')] || (views[usual.join(' ')] = readAs(its));
-      var clean = view.clean, s = view.s, tokens = view.tokens, perReading = view.perReading, blob = view.blob;
-      // "Legends of Bikini Bottom: The Main Drain": the card shows only the part after the colon, so that
-      // part counts on its own too (when it's specific enough to).
-      var names = [e.name], ci = e.name.indexOf(': ');
-      if (ci > 0 && squash(e.name.slice(ci + 2)).length >= 8) names.push(e.name.slice(ci + 2));
-      // "Phineas and Ferb Get Busted!" is judged by "Get Busted" alone (the logo reads as the rest).
-      var rest = show && afterShowName(e.name, show);
-      if (rest) names = [rest];
+    for (var pi = 0; pi < prepped.length; pi++) {
+      var pe = prepped[pi], e = pe.e;
+      var its = {}, usual = nt ? pe.eWords.filter(function (w) { return nt[w]; }) : [];
+      for (var ui = 0; ui < usual.length; ui++) its[usual[ui]] = 1;
+      var vKey = usual.length ? usual.join(' ') : '';
+      var view = views[vKey] || (views[vKey] = readAs(its));
+      var clean = view.clean, s = view.s, shortS = view.shortS, tokens = view.tokens, perReading = view.perReading, blob = view.blob;
+      var nearOne = !!(nearSet && nearSet.has(e));
       var top1 = null;
-      names.forEach(function (name) {
-        var t = squash(name);
-        if (t.length < 4) return;
+      for (var fi = 0; fi < pe.forms.length; fi++) {
+        var f = pe.forms[fi], name = f.name, t = f.t, tc = f.tc;
         // Letters in a row, spaces ignored: only trusted when it's a near-perfect fit (long garbage can
         // otherwise look like a long title), else the word-by-word score decides.
         var sub = 0, subIn = 0, subFrom = null;
         // A one-word title only counts letter-for-letter in a short reading that's little more than the title
         // ("porters, + old" holds "sold" only by running two words together).
-        var oneWord = cardWords(name).filter(function (w) { return !CARD_STOP[w] || CARD_SHORT[w]; }).length === 1;
-        (oneWord ? clean.filter(function (x) { return cardWords(x).length <= 3; }).map(squash).filter(function (x) { return x.length <= t.length + Math.max(2, Math.round(t.length * 0.3)); }) : s).forEach(function (x) {
-          var d = fuzzyFind(t, x);
+        var poolS = f.oneWord ? shortS : s;
+        for (var si = 0; si < poolS.length; si++) {
+          var x = poolS[si];
+          if (f.oneWord && x.length > f.maxShort) continue;
+          var d = fuzzyFindCodes(tc, x);
           var sc = 1 - d / t.length;
           if (t.length <= 5 && d > 0) sc = 0; // short titles ("Suds", "Texas") must be exact
           if (sc > sub) { sub = sc; subIn = x.length; subFrom = x; }
-        });
+        }
         // Titles near where this file should be are a small, likely pool: there the letters-in-a-row
         // score counts as before. Anywhere else the words themselves have to show up.
-        var nearOne = near && near.indexOf(e) >= 0;
         var seenWords = [];
-        var ws = wordScore(name, tokens, blob, perReading, seenWords, clean);
+        var ws = wordScore(name, tokens, blob, perReading, seenWords, clean, view.cleanSrc);
         // Two weaker signs together: some words show up, and the whole title is close letter for
         // letter ("MeR mid WAN BaRanclEboy TV" ≈ "Mermaid Man and Barnacle Boy IV").
         var best = Math.max(sub >= 0.8 || nearOne || (ws > 0 && sub >= 0.7) ? sub : 0, ws);
         // A title with one of the show's usual words in it ("Bee Story", where every video reads "Story By …") keeps that
         // word, but is only that title when more of it is read too: another of its words, or all of it letter for letter.
         // Else the credit that no longer passes for "Imperfect Storm" would pass for "Bee Story".
-        if (usual.length && sub < 0.8 && cardWords(name).some(function (w) { return its[w]; })) {
-          var others = cardWords(name).filter(function (w) { return !CARD_STOP[w] && !its[w]; });
+        if (usual.length && sub < 0.8 && f.ws.some(function (w) { return its[w]; })) {
+          var others = f.ws.filter(function (w) { return !CARD_STOP[w] && !its[w]; });
           if (!others.some(function (w) { return !!wordHit(w, tokens, blob); })) best = 0;
         }
         // (subIn: how long the reading was that the title's letters were found in, for the check below.)
         if (!top1 || best > top1.score) top1 = { entry: e, score: best, ws: ws, scattered: subIn > t.length * 1.25, tokens: tokens, words: seenWords, s: s, blob: blob, clean: clean, judged: name, from: subFrom };
-      });
+      }
       if (top1) scored.push(top1);
-    });
+    }
     scored.sort(function (a, b) { return b.score - a.score || squash(b.entry.name).length - squash(a.entry.name).length; });
     var top = scored[0], next = scored[1];
     if (!top) return null;
@@ -1382,6 +1433,15 @@
     if (!top.ws && !oneWordOf && judged.length < 10 && top.score < CLEAR_READ && !(fromIt.length ? fromIt : top.clean || []).some(function (x) {
       return cardWords(letterized(x) || x).concat(cardWords(x)).some(function (w) { return w.charAt(0) === judged.charAt(0); });
     })) return null;
+    // A loose near-match with none of its words read (score < 0.65) where not even the first real word's starting
+    // letter appears in the reading ("i bye NANCY NF Z" is 0.60 like "House Fancy"; "Patchy the Pirate Presents" is
+    // 0.61 like "The Inmates of Summer") is chance — unless a long word of the title was read cleanly ("PiNeApple").
+    var realWords = cardWords(top.judged || top.entry.name).filter(function (w) { return !CARD_STOP[w]; });
+    var firstReal = realWords[0] || judged;
+    var hasLongHit = realWords.some(function (w) { return w.length >= 6 && cleanHit(w, top.tokens || []); });
+    if (!top.ws && !oneWordOf && !hasLongHit && top.score < 0.65 && !(fromIt.length ? fromIt : top.clean || []).some(function (x) {
+      return cardWords(letterized(x) || x).concat(cardWords(x)).some(function (w) { return w.charAt(0) === firstReal.charAt(0); });
+    })) return null;
     // ...and a title made of only a few different letters, repeated ("Choo Choo": c, h, o), all the more: those
     // turn up in any jumble ("oo… Coup… hg oot" is 0.63 like it). Without one of its words read, it has to be
     // close letter for letter.
@@ -1409,7 +1469,8 @@
     if (rival && top.score - rival.score < margin && top.score < 0.9) return null;
     // Another title shares most of the words ("The Battle of Bikini Bottom", "The Curse of Bikini Bottom"): the
     // word that tells them apart has to be read cleanly, not just guessed from a near miss ("BetTo").
-    if (rival && rival.score >= 0.5) {
+    // (A near-only letter rival with zero words read, e.g. "The Krusty Plate" against a clear "The Krusty Sponge", isn't one.)
+    if (rival && rival.score >= 0.5 && (rival.ws > 0 || top.score < CLEAR_READ)) {
       var theirs = cardWords(rival.entry.name), own = cardWords(top.entry.name).filter(function (w) { return !CARD_STOP[w] && theirs.indexOf(w) < 0; });
       if (own.length && own.length < cardWords(top.entry.name).filter(function (w) { return !CARD_STOP[w]; }).length &&
         !own.some(function (w) { return cleanHit(w, top.tokens); })) return null;
