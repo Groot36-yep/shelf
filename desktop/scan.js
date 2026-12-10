@@ -622,8 +622,11 @@ async function scanFileNow(file, secs, opts, live) {
     if (a) { ahead.delete(k); return a; }
     return { imgs: taking(frameVariants(file, t, full)), reads: null };
   };
+  // (Not for a video read from the Plex server: there each frame is fetched over the connection, and one fetched
+  // for nothing costs more than the overlap saves.)
+  const remote = /^https?:\/\//i.test(String(file));
   const makeAhead = (run, full) => {
-    if (!run || run.t == null) return;
+    if (remote || !run || run.t == null) return;
     const k = run.t + '|' + !!full;
     if (ahead.has(k)) return;
     dropAhead(); // (only the very next one)
@@ -645,15 +648,19 @@ async function scanFileNow(file, secs, opts, live) {
     // a frame with no card took three times as long. They're still judged one after another, in the same order, so the
     // answer is the same; only a frame whose card the first look reads wastes a few readings.
     // (Those not read yet when the first look finds the card are let go.)
+    // (A video on the Plex server: the two later frames are fetched only if they're needed, each over the connection.)
     const soon = (p) => { p.catch(() => {}); return p; }, job = { off: false };
+    const frameRead = (t, full, width) => () => soon(taking(frameVariants(file, t, full, width)).then((x) => readMany(x, '11', job)));
+    const now = (mk) => (remote ? mk : mk());
     const later = likely ? {
       block: imgs.lettering ? soon(readMany([imgs.lettering], '6', job)) : null,
-      wide: soon(taking(frameVariants(file, run.t, false, 960)).then((x) => readMany(x, '11', job))),
-      end: run.secs >= 1.5 ? soon(taking(frameVariants(file, run.start + run.secs - 0.4, true)).then((x) => readMany(x, '11', job))) : null
+      wide: now(frameRead(run.t, false, 960)),
+      end: run.secs >= 1.5 ? now(frameRead(run.start + run.secs - 0.4, true)) : null
     } : {};
     // All versions are read side by side, then judged in order, so the answer is the same as
     // reading them one at a time (a few extra readings at most).
     const tryImgs = async (list, psm) => {
+      if (typeof list === 'function') list = list();
       const got = Array.isArray(list) ? await readMany(list, psm) : await list;
       for (let j = 0; j < got.length; j++) {
         const text = got[j];
@@ -932,10 +939,18 @@ async function scanFileNow(file, secs, opts, live) {
           // then judged in the same order as before, so the answer is the same. (Those not read yet once a title is
           // confirmed are let go.)
           const job = { off: false }, sizes = [480, 400, 360, 640, 960];
-          const made = sizes.map((width) => { const p = frameVariants(file, tt, width === 480 || width === 400, width); p.catch(() => {}); return p; });
-          const readsOf = made.map((p) => ['11', '6'].map((psm) => { const r = p.then((imgs) => readMany(imgs, psm, job)); r.catch(() => {}); return r; }));
+          // (A video on the Plex server: each size is fetched only when its turn comes, over the connection.)
+          const made = [], readsOf = [];
+          const make = (wi) => {
+            if (made[wi]) return;
+            const p = frameVariants(file, tt, sizes[wi] === 480 || sizes[wi] === 400, sizes[wi]); p.catch(() => {});
+            made[wi] = p;
+            readsOf[wi] = ['11', '6'].map((psm) => { const r = p.then((imgs) => readMany(imgs, psm, job)); r.catch(() => {}); return r; });
+          };
+          if (!remote) sizes.forEach((w, wi) => make(wi));
           for (const [wi, width] of sizes.entries()) {
             // Every version of the picture at the two sizes that read best; the quick ones at the rest.
+            make(wi);
             const imgs = await made[wi];
             if (opts.onPeek && imgs.preview && width === 480) opts.onPeek({ part: i, t: tt, image: imgs.preview, deep: true });
             for (const pi of [0, 1]) {
