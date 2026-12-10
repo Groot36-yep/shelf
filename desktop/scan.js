@@ -172,6 +172,14 @@ function rankRuns(runs, likely) {
 }
 
 // ---- 2. One full-size frame, prepared several ways for the text reader ----
+// Whether a picture (as pgm makes it) is only black and white: a sample of its pixels, every 7th.
+function onlyBlackAndWhite(img) {
+  if (!Buffer.isBuffer(img) || img[0] !== 0x50 || img[1] !== 0x35) return false;
+  let nl = 0, k = 0;
+  while (k < img.length && nl < 3) if (img[k++] === 10) nl++;
+  for (; k < img.length; k += 7) if (img[k] !== 0 && img[k] !== 255) return false;
+  return true;
+}
 function pgm(w, h, data) { return Buffer.concat([Buffer.from(`P5\n${w} ${h}\n255\n`, 'latin1'), Buffer.from(data.buffer, data.byteOffset, data.length)]); }
 // Black-on-white image of the brightest pixels (the lettering on most title cards).
 function brightOnly(plane, keep) {
@@ -198,23 +206,36 @@ function colourful(r, g, b, keep) {
   return brightOnly(sat, keep);
 }
 // Each main colour of the frame on its own, as black on white: title lettering is usually one flat colour.
+let clLab = new Uint8Array(0);
 function colourLayers(r, g, b, K) {
   const n = r.length, step = Math.max(1, Math.floor(n / 6000));
-  const c = [];
-  for (let i = 0; i < K; i++) { const j = Math.floor((i + 0.5) / K * n); c.push([r[j], g[j], b[j]]); }
+  const cr = new Float64Array(K), cg = new Float64Array(K), cb = new Float64Array(K);
+  for (let i = 0; i < K; i++) { const j = Math.floor((i + 0.5) / K * n); cr[i] = r[j]; cg[i] = g[j]; cb[i] = b[j]; }
+  const sr = new Float64Array(K), sg = new Float64Array(K), sb = new Float64Array(K), sc = new Uint32Array(K);
   for (let it = 0; it < 8; it++) {
-    const sum = c.map(() => [0, 0, 0, 0]);
+    sr.fill(0); sg.fill(0); sb.fill(0); sc.fill(0);
     for (let k = 0; k < n; k += step) {
+      const rk = r[k], gk = g[k], bk = b[k];
       let bi = 0, bd = 1e9;
-      for (let q = 0; q < K; q++) { const d = (r[k] - c[q][0]) ** 2 + (g[k] - c[q][1]) ** 2 + (b[k] - c[q][2]) ** 2; if (d < bd) { bd = d; bi = q; } }
-      sum[bi][0] += r[k]; sum[bi][1] += g[k]; sum[bi][2] += b[k]; sum[bi][3]++;
+      for (let q = 0; q < K; q++) {
+        const dr = rk - cr[q], dg = gk - cg[q], db = bk - cb[q];
+        const d = dr * dr + dg * dg + db * db;
+        if (d < bd) { bd = d; bi = q; }
+      }
+      sr[bi] += rk; sg[bi] += gk; sb[bi] += bk; sc[bi]++;
     }
-    sum.forEach((v, q) => { if (v[3]) c[q] = [v[0] / v[3], v[1] / v[3], v[2] / v[3]]; });
+    for (let q = 0; q < K; q++) if (sc[q]) { cr[q] = sr[q] / sc[q]; cg[q] = sg[q] / sc[q]; cb[q] = sb[q] / sc[q]; }
   }
-  const lab = new Uint8Array(n), count = new Uint32Array(K);
+  if (clLab.length < n) clLab = new Uint8Array(n);
+  const lab = clLab, count = new Uint32Array(K);
   for (let k = 0; k < n; k++) {
+    const rk = r[k], gk = g[k], bk = b[k];
     let bi = 0, bd = 1e9;
-    for (let q = 0; q < K; q++) { const d = (r[k] - c[q][0]) ** 2 + (g[k] - c[q][1]) ** 2 + (b[k] - c[q][2]) ** 2; if (d < bd) { bd = d; bi = q; } }
+    for (let q = 0; q < K; q++) {
+      const dr = rk - cr[q], dg = gk - cg[q], db = bk - cb[q];
+      const d = dr * dr + dg * dg + db * db;
+      if (d < bd) { bd = d; bi = q; }
+    }
     lab[k] = bi; count[bi]++;
   }
   const out = [];
@@ -232,70 +253,108 @@ function colourLayers(r, g, b, K) {
 // The frame's main colours (k-means, started from colours far apart, so a small one like the lettering
 // gets a colour of its own).
 function mainColours(r, g, b, K) {
-  const n = r.length, step = Math.max(1, Math.floor(n / 8000)), idx = [];
-  for (let k = 0; k < n; k += step) idx.push(k);
-  const d2 = (k, c) => (r[k] - c[0]) ** 2 + (g[k] - c[1]) ** 2 + (b[k] - c[2]) ** 2;
-  const c = [[r[idx[0]], g[idx[0]], b[idx[0]]]], near = new Float64Array(idx.length).fill(Infinity);
-  while (c.length < K) {
+  const n = r.length, step = Math.max(1, Math.floor(n / 8000));
+  const mLen = Math.ceil(n / step);
+  const idx = new Int32Array(mLen);
+  for (let i = 0, k = 0; k < n; k += step, i++) idx[i] = k;
+  const cr = new Float64Array(K), cg = new Float64Array(K), cb = new Float64Array(K);
+  cr[0] = r[idx[0]]; cg[0] = g[idx[0]]; cb[0] = b[idx[0]];
+  const near = new Float64Array(mLen).fill(Infinity);
+  for (let nc = 1; nc < K; nc++) {
+    const lr = cr[nc - 1], lg = cg[nc - 1], lb = cb[nc - 1];
     let far = 0, fd = -1;
-    for (let i = 0; i < idx.length; i++) { const d = d2(idx[i], c[c.length - 1]); if (d < near[i]) near[i] = d; if (near[i] > fd) { fd = near[i]; far = i; } }
-    c.push([r[idx[far]], g[idx[far]], b[idx[far]]]);
-  }
-  for (let it = 0; it < 6; it++) {
-    const sum = c.map(() => [0, 0, 0, 0]);
-    for (const k of idx) {
-      let bi = 0, bd = Infinity;
-      for (let q = 0; q < K; q++) { const d = d2(k, c[q]); if (d < bd) { bd = d; bi = q; } }
-      sum[bi][0] += r[k]; sum[bi][1] += g[k]; sum[bi][2] += b[k]; sum[bi][3]++;
+    for (let i = 0; i < mLen; i++) {
+      const k = idx[i], dr = r[k] - lr, dg = g[k] - lg, db = b[k] - lb;
+      const d = dr * dr + dg * dg + db * db;
+      if (d < near[i]) near[i] = d;
+      if (near[i] > fd) { fd = near[i]; far = i; }
     }
-    sum.forEach((v, q) => { if (v[3]) c[q] = [v[0] / v[3], v[1] / v[3], v[2] / v[3]]; });
+    const fk = idx[far];
+    cr[nc] = r[fk]; cg[nc] = g[fk]; cb[nc] = b[fk];
   }
+  const sr = new Float64Array(K), sg = new Float64Array(K), sb = new Float64Array(K), sc = new Uint32Array(K);
+  for (let it = 0; it < 6; it++) {
+    sr.fill(0); sg.fill(0); sb.fill(0); sc.fill(0);
+    for (let i = 0; i < mLen; i++) {
+      const k = idx[i], rk = r[k], gk = g[k], bk = b[k];
+      let bi = 0, bd = Infinity;
+      for (let q = 0; q < K; q++) {
+        const dr = rk - cr[q], dg = gk - cg[q], db = bk - cb[q];
+        const d = dr * dr + dg * dg + db * db;
+        if (d < bd) { bd = d; bi = q; }
+      }
+      sr[bi] += rk; sg[bi] += gk; sb[bi] += bk; sc[bi]++;
+    }
+    for (let q = 0; q < K; q++) if (sc[q]) { cr[q] = sr[q] / sc[q]; cg[q] = sg[q] / sc[q]; cb[q] = sb[q] / sc[q]; }
+  }
+  const c = new Array(K);
+  for (let q = 0; q < K; q++) c[q] = [cr[q], cg[q], cb[q]];
   return c;
 }
-// Of the black pixels in `mask`, only the blobs shaped like big letters (or a joined-up word), as black on
-// white; null when there are none. Also the share of the frame they cover. Smaller blobs among the big
-// letters are kept too: lowercase letters, dots, and little words like "and" or "of".
-function letterBlobs(mask, W, h) {
-  const n = W * h, seen = new Uint8Array(n), stack = new Int32Array(n), out = new Uint8Array(n).fill(255);
+// Of the pixels in `src` matching `val` (0 for a binary mask, or cluster id `q` for `lab`), only the blobs shaped like
+// big letters (or a joined-up word), as black on white; null when there are none. Reuses scratch typed arrays to avoid
+// per-cluster allocations and huge JS array growth on background blobs.
+let lbSeen = new Uint8Array(0), lbStack = new Int32Array(0), lbPx = new Int32Array(0);
+function letterBlobsEq(src, val, W, h) {
+  const n = W * h;
+  if (lbSeen.length < n) { lbSeen = new Uint8Array(n); lbStack = new Int32Array(n); lbPx = new Int32Array(n); }
+  const seen = lbSeen, stack = lbStack, px = lbPx;
+  seen.fill(0, 0, n);
+  let out = null;
   let kept = 0, keptArea = 0, kx0 = W, kx1 = 0, ky0 = h, ky1 = 0;
   const small = [], boxes = [];
+  const bhMax = h * 0.6, bwMax = W * 0.9, bhMin = h * 0.07, areaMin = n * 0.0015;
+  const smBhMin = h * 0.025, smAreaMin = n * 0.0002;
+  const wM1 = W - 1, wM2 = W - 2, hM1 = h - 1, hM2 = h - 2;
   for (let s = 0; s < n; s++) {
-    if (mask[s] || seen[s]) continue;
+    if (src[s] !== val || seen[s]) continue;
     let top = 0, area = 0, x0 = W, x1 = 0, y0 = h, y1 = 0;
-    const px = [];
     stack[top++] = s; seen[s] = 1;
     while (top) {
-      const k = stack[--top], x = k % W, y = (k - x) / W;
-      area++; px.push(k);
+      const k = stack[--top], y = (k / W) | 0, x = k - y * W;
+      px[area++] = k;
       if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
-      if (x > 0 && !mask[k - 1] && !seen[k - 1]) { seen[k - 1] = 1; stack[top++] = k - 1; }
-      if (x < W - 1 && !mask[k + 1] && !seen[k + 1]) { seen[k + 1] = 1; stack[top++] = k + 1; }
-      if (y > 0 && !mask[k - W] && !seen[k - W]) { seen[k - W] = 1; stack[top++] = k - W; }
-      if (y < h - 1 && !mask[k + W] && !seen[k + W]) { seen[k + W] = 1; stack[top++] = k + W; }
+      if (x > 0 && src[k - 1] === val && !seen[k - 1]) { seen[k - 1] = 1; stack[top++] = k - 1; }
+      if (x < wM1 && src[k + 1] === val && !seen[k + 1]) { seen[k + 1] = 1; stack[top++] = k + 1; }
+      if (y > 0 && src[k - W] === val && !seen[k - W]) { seen[k - W] = 1; stack[top++] = k - W; }
+      if (y < hM1 && src[k + W] === val && !seen[k + W]) { seen[k + W] = 1; stack[top++] = k + W; }
     }
     const bw = x1 - x0 + 1, bh = y1 - y0 + 1, fill = area / (bw * bh);
-    const edge = x0 <= 1 || y0 <= 1 || x1 >= W - 2 || y1 >= h - 2;
-    if (edge || bh > h * 0.6 || bw > W * 0.9) continue;
+    if (x0 <= 1 || y0 <= 1 || x1 >= wM2 || y1 >= hM2 || bh > bhMax || bw > bwMax) continue;
     // (Thin joined-up writing, "your Shoe's Untied" in rope, fills little of its box; a big letter never fills
     // all of it, though a dot does.)
-    if (bh < h * 0.07 || area < n * 0.0015 || fill < 0.06 || fill > 0.9) {
-      if (bh >= h * 0.025 && bh < h * 0.07 && area >= n * 0.0002) small.push({ x0, x1, y0, y1, px });
+    if (bh < bhMin || area < areaMin || fill < 0.06 || fill > 0.9) {
+      if (bh >= smBhMin && bh < bhMin && area >= smAreaMin) small.push({ x0, x1, y0, y1, px: px.slice(0, area) });
       continue;
     }
+    if (!out) out = new Uint8Array(n).fill(255);
     kept++; keptArea += area; boxes.push({ y: (y0 + y1) / 2, h: bh });
     if (x0 < kx0) kx0 = x0; if (x1 > kx1) kx1 = x1; if (y0 < ky0) ky0 = y0; if (y1 > ky1) ky1 = y1;
-    for (const k of px) out[k] = 0;
+    for (let i = 0; i < area; i++) out[px[i]] = 0;
   }
   if (!kept) return null;
   // The small ones within (or just around) the big letters' area.
   const mx = W * 0.08, my = h * 0.08;
-  for (const c of small) {
-    if (c.x0 >= kx0 - mx && c.x1 <= kx1 + mx && c.y0 >= ky0 - my && c.y1 <= ky1 + my) for (const k of c.px) out[k] = 0;
+  for (let i = 0; i < small.length; i++) {
+    const c = small[i];
+    if (c.x0 >= kx0 - mx && c.x1 <= kx1 + mx && c.y0 >= ky0 - my && c.y1 <= ky1 + my) {
+      const sp = c.px;
+      for (let j = 0; j < sp.length; j++) out[sp[j]] = 0;
+    }
   }
   // Letters sit in rows, side by side at about the same height; a background's shapes mostly don't.
-  const rowed = boxes.filter((a) => boxes.some((o) => o !== a && Math.abs(a.y - o.y) < 0.4 * Math.max(a.h, o.h) && a.h / o.h > 0.6 && a.h / o.h < 1.67)).length;
+  let rowed = 0;
+  for (let i = 0; i < boxes.length; i++) {
+    const a = boxes[i];
+    for (let j = 0; j < boxes.length; j++) {
+      if (i === j) continue;
+      const o = boxes[j], mh = a.h > o.h ? a.h : o.h, rat = a.h / o.h;
+      if (Math.abs(a.y - o.y) < 0.4 * mh && rat > 0.6 && rat < 1.67) { rowed++; break; }
+    }
+  }
   return { data: out, share: keptArea / n, kept, rowed };
 }
+function letterBlobs(mask, W, h) { return letterBlobsEq(mask, 0, W, h); }
 // Lettering set at a slant ("Life of Crime"), turned level: the angle at which the letters' rows line up best.
 // null when it's level already.
 function levelled(mask, W, h) {
@@ -317,11 +376,13 @@ function levelled(mask, W, h) {
 // them without running k-means a second time.
 function letteringInfo(r, g, b, W, h, K, max) {
   const n = r.length, c = mainColours(r, g, b, K), lab = new Uint8Array(n), count = new Uint32Array(K);
+  const cr = new Float64Array(K), cg = new Float64Array(K), cb = new Float64Array(K);
+  for (let q = 0; q < K; q++) { cr[q] = c[q][0]; cg[q] = c[q][1]; cb[q] = c[q][2]; }
   for (let k = 0; k < n; k++) {
     let bi = 0, bd = Infinity;
     const rk = r[k], gk = g[k], bk = b[k];
     for (let q = 0; q < K; q++) {
-      const dr = rk - c[q][0], dg = gk - c[q][1], db = bk - c[q][2];
+      const dr = rk - cr[q], dg = gk - cg[q], db = bk - cb[q];
       const d = dr * dr + dg * dg + db * db;
       if (d < bd) { bd = d; bi = q; }
     }
@@ -330,8 +391,7 @@ function letteringInfo(r, g, b, W, h, K, max) {
   const found = [];
   for (let q = 0; q < K; q++) {
     if (count[q] < n * 0.01 || count[q] > n * 0.45) continue;
-    const m = new Uint8Array(n); for (let k = 0; k < n; k++) m[k] = lab[k] === q ? 0 : 255;
-    const L = letterBlobs(m, W, h);
+    const L = letterBlobsEq(lab, q, W, h);
     // Most of this colour is in letter-sized blobs: that's lettering, not background. The more of them sit in
     // rows, the likelier (the share of the frame they cover only breaks ties).
     if (L && L.share >= count[q] / n * 0.35) found.push(Object.assign(L, { score: (0.25 + L.rowed / L.kept) * Math.min(L.rowed + 1, 9) + L.share }));
@@ -395,24 +455,35 @@ async function decodeFrame(file, t, width) {
   ], 60000, 40e6);
   return makeFrame(raw, W);
 }
-// Downscale an already-decoded frame in memory (for Deep Scan's extra sizes, avoiding 4 extra ffmpeg spawns).
+// Downscale an already-decoded frame in memory using area-weighted averaging (clean anti-aliased downscaling
+// without jagged box-step artifacts at non-integer ratios like 960 -> 400).
 function scaleFrame(fr, targetW) {
   if (!fr || fr.W === targetW) return fr;
   const tw = targetW, th = Math.max(2, Math.round(fr.h * tw / fr.W) & ~1), n = tw * th;
   const r = new Uint8Array(n), g = new Uint8Array(n), b = new Uint8Array(n), y = new Uint8Array(n);
-  const sx = fr.W / tw, sy = fr.h / th;
+  const fw = fr.W, fh = fr.h, sx = fw / tw, sy = fh / th;
+  const frR = fr.r, frG = fr.g, frB = fr.b;
   for (let yy = 0; yy < th; yy++) {
-    const sy0 = Math.min(fr.h - 1, Math.floor(yy * sy)), sy1 = Math.min(fr.h - 1, Math.max(sy0 + 1, Math.floor((yy + 1) * sy)));
+    const fy0 = yy * sy, fy1 = Math.min(fh, (yy + 1) * sy);
+    const iy0 = Math.floor(fy0), iy1 = Math.min(fh - 1, Math.floor(fy1 - 1e-6));
+    const rowOut = yy * tw;
     for (let xx = 0; xx < tw; xx++) {
-      const sx0 = Math.min(fr.W - 1, Math.floor(xx * sx)), sx1 = Math.min(fr.W - 1, Math.max(sx0 + 1, Math.floor((xx + 1) * sx)));
-      let sr = 0, sg = 0, sb = 0, cnt = 0;
-      for (let py = sy0; py < sy1; py++) {
-        const row = py * fr.W;
-        for (let px = sx0; px < sx1; px++) { const k = row + px; sr += fr.r[k]; sg += fr.g[k]; sb += fr.b[k]; cnt++; }
+      const fx0 = xx * sx, fx1 = Math.min(fw, (xx + 1) * sx);
+      const ix0 = Math.floor(fx0), ix1 = Math.min(fw - 1, Math.floor(fx1 - 1e-6));
+      let sr = 0, sg = 0, sb = 0, sw = 0;
+      for (let py = iy0; py <= iy1; py++) {
+        const wy = Math.min(py + 1, fy1) - Math.max(py, fy0);
+        const rowIn = py * fw;
+        for (let px = ix0; px <= ix1; px++) {
+          const w = wy * (Math.min(px + 1, fx1) - Math.max(px, fx0));
+          const k = rowIn + px;
+          sr += frR[k] * w; sg += frG[k] * w; sb += frB[k] * w; sw += w;
+        }
       }
-      const o = yy * tw + xx;
-      r[o] = (sr / cnt) | 0; g[o] = (sg / cnt) | 0; b[o] = (sb / cnt) | 0;
-      y[o] = (r[o] * 77 + g[o] * 150 + b[o] * 29) >> 8;
+      const o = rowOut + xx, inv = 1 / (sw || 1);
+      const rv = (sr * inv + 0.5) | 0, gv = (sg * inv + 0.5) | 0, bv = (sb * inv + 0.5) | 0;
+      r[o] = rv; g[o] = gv; b[o] = bv;
+      y[o] = (rv * 77 + gv * 150 + bv * 29) >> 8;
     }
   }
   return { W: tw, h: th, plane: n, r, g, b, y, preview: fr.preview };
@@ -618,6 +689,10 @@ async function readText(png, psm, job) {
   try {
     const w = await r.worker;
     if (psm !== r.psm) { await w.setParameters({ tessedit_pageseg_mode: psm }); r.psm = psm; }
+    // The reader's second look at every line as light-on-dark costs about a third of its time, and only helps a picture
+    // with shades in it: most versions read are already black lettering on white.
+    const invert = onlyBlackAndWhite(png) ? '0' : '1';
+    if (invert !== r.invert) { await w.setParameters({ tessedit_do_invert: invert }); r.invert = invert; }
     const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('The text reader stopped responding')), 20000); });
     const { data } = await Promise.race([w.recognize(png), timeout]);
     clearTimeout(timer);
@@ -801,17 +876,23 @@ async function scanFileNow(file, secs, opts, live) {
     if (a2) { ahead.delete(k2); return a2; }
     return { frame: taking(decodeFrame(file, t)), reads: null };
   };
-  const makeAhead = (run, readFast) => {
-    if (!run || run.t == null) return;
-    const k = run.t + '|' + !!readFast;
-    if (ahead.has(k)) return;
-    dropAhead(); // (only the very next one)
-    const job = { off: false }, frame = taking(decodeFrame(file, run.t));
-    // Only pre-read OCR for non-likely (4-variant) frames so we don't starve the current frame's readers.
-    const reads = readFast ? frame.then((fr) => (fr && !job.off ? readMany(fastVariants(fr), '11', job) : [])) : null;
-    frame.catch(() => {}); if (reads) reads.catch(() => {});
-    ahead.set(k, { frame, reads, job });
+  // The next few frames made ahead (each a run and whether only its quick versions will be read): any made before and
+  // not among them is let go.
+  const makeAhead = (list) => {
+    list = list.filter((x) => x && x.run && x.run.t != null);
+    const keys = new Set(list.map((x) => x.run.t + '|' + !!x.readFast));
+    for (const [k, a] of ahead) if (!keys.has(k)) { a.job.off = true; ahead.delete(k); }
+    for (const { run, readFast } of list) {
+      const k = run.t + '|' + !!readFast;
+      if (ahead.has(k)) continue;
+      const job = { off: false }, frame = taking(decodeFrame(file, run.t));
+      // Only pre-read OCR for non-likely (4-variant) frames so we don't starve the current frame's readers.
+      const reads = readFast ? frame.then((fr) => (fr && !job.off ? readMany(fastVariants(fr), '11', job) : [])) : null;
+      frame.catch(() => {}); if (reads) reads.catch(() => {});
+      ahead.set(k, { frame, reads, job });
+    }
   };
+  const AHEAD = 3;
   const readFrame = (run, i, likely, strict) => (run ? readFrameNow(run, i, likely, strict) : Promise.resolve(null)).catch(() => null);
   const readFrameNow = async (run, i, likely, strict) => {
     frames++;
@@ -837,11 +918,14 @@ async function scanFileNow(file, secs, opts, live) {
         return false;
       }
       if (s.replace(/[^A-Za-z]/g, '').length >= 3) read.push(s);
-      if ((!hit || (likely && !(hit.words > 0))) && opts.isMatch && read.length) {
+      // (A title none of whose words was read cleanly, only pieced together from a jumble, isn't the end of the frame,
+      // likely or not: "SKRAB| BLOND" in S06E01 was taken for season 3's "Krabby Land" after two quick versions, where
+      // all of them read "KRABBY ROAD".)
+      if ((!hit || !(hit.words > 0)) && opts.isMatch && read.length) {
         const m = opts.isMatch(read, i);
         if (m && (!run.minScore || m.score >= run.minScore)) {
           hit = m;
-          if (isConfirmed(hit) && (!likely || hit.words > 0)) { confirmed = true; return true; }
+          if (isConfirmed(hit) && hit.words > 0) { confirmed = true; return true; }
         }
       }
       return false;
@@ -869,7 +953,7 @@ async function scanFileNow(file, secs, opts, live) {
     // First read this frame's extra variants (saturating all readers cleanly and cancelling the instant a match hits).
     // Only if that still misses, run lettering block (psm 6), 960px wide, and end-of-still in parallel (skipping
     // end-of-still when its pixels are practically identical to the middle frame already read).
-    if (!confirmed && likely && !(opts.cancelled && opts.cancelled())) {
+    if (!confirmed && (likely || hit) && !(opts.cancelled && opts.cancelled())) {
       const job2 = { off: false };
       const extra = extraVariants(fr);
       await tryList(extra, '11', job2);
@@ -878,7 +962,8 @@ async function scanFileNow(file, secs, opts, live) {
         const job3 = { off: false };
         const soon = (p) => { p.catch(() => {}); return p; };
         const blockP = fast.lettering ? soon(readMany([fast.lettering], '6', job3)) : null;
-        const wideP = soon(taking(decodeFrame(file, run.t, 960)).then((wfr) => (wfr && !job3.off ? readMany(fastVariants(wfr), '11', job3) : [])));
+        // Skip 960px extra ffmpeg decode on blind sweep upgrades (run.onlyHit): 480px extraVariants + psm 6 already ran.
+        const wideP = !run.onlyHit ? soon(taking(decodeFrame(file, run.t, 960)).then((wfr) => (wfr && !job3.off ? readMany(fastVariants(wfr), '11', job3) : []))) : null;
         const endP = run.secs >= 1.5 ? soon(taking(decodeFrame(file, run.start + run.secs - 0.4)).then((efr) => {
           if (!efr || job3.off || frameDiff(fr, efr) < 2.5) return [];
           return readMany(fastVariants(efr).concat(extraVariants(efr)), '11', job3);
@@ -930,8 +1015,13 @@ async function scanFileNow(file, secs, opts, live) {
     // In a sweep's Wave 1 (likely=false), a zero-word fuzzy match (e.g. "SKRAB| BLOND" -> "Krabby Land" on the
     // "Krabby Road" card) is held back so sweep upgrades the frame with extraVariants before committing.
     if (hit && run.deferWeak && !(hit.words > 0)) { run.weakHit = hit; run.read = read; return null; }
-    // (A sweep's frame (see sweep) needs a clearer title: of the many frames it reads, one is likely to look a little like one.)
-    if (hit && run.minScore && !(hit.score >= run.minScore)) hit = null;
+    // Still no word of that title read on its own, every version of the picture tried, and only loosely like it: not a card to stop the search
+    // at (S06E13's "A Life in a Day", pieced together from a jumble 40 seconds after "The Card"). Its readings are kept:
+    // the window judges them again with the rest.
+    if (hit && !(hit.words > 0) && !confirmed && !(hit.score >= 0.75)) hit = null;
+    // In a blind 66-frame sweep, a zero-word fuzzy match under CLEAR_READ (e.g. "ORDER HERE" -> "For Here or to Go"
+    // at 0.78) is almost always background signage; require either a matched word or a clear letter-for-letter read.
+    if (hit && run.minScore && (!(hit.score >= run.minScore) || (!(hit.words > 0) && hit.score < 0.85))) hit = null;
     run.read = read;
     if (read.length && !run.unsure && (!run.onlyHit || hit)) texts.push({ part: i, t: Math.round(run.t * 10) / 10, start: Math.round(run.start * 10) / 10, secs: run.secs, texts: read });
     if (opts.onFrame) opts.onFrame();
@@ -971,9 +1061,26 @@ async function scanFileNow(file, secs, opts, live) {
     const ts = [];
     for (let t = from; t <= to; t += 1) ts.push(t);
     ts.sort((a, b) => Math.abs(a - (at - 8)) - Math.abs(b - (at - 8)));
-    // Decode the window in one ffmpeg pass (~1 s) instead of 65+ separate spawns.
+    // Decode the window in one ffmpeg pass (~0.6 s) instead of 65+ separate spawns.
     const batch = ts.length >= 6 ? await taking(decodeRange(file, from, to - from + 1, 480)) : null;
-    const cands = ts.map((t) => ({ t, fr: batch ? batch[t - from] || null : null })).filter((c) => !c.fr || !isDarkFrame(c.fr));
+    // Drop dark frames and consecutive pixel-identical frames (still shots repeated across 2-4 s) before sorting
+    // nearest-first so we never OCR the exact same static frame multiple times.
+    let cands;
+    if (batch) {
+      const uniq = [];
+      let prevFr = null;
+      for (let t = from; t <= to; t += 1) {
+        const fr = batch[t - from] || null;
+        if (fr && isDarkFrame(fr)) { prevFr = null; continue; }
+        if (fr && prevFr && frameDiff(prevFr, fr) < 2.5) continue;
+        prevFr = fr;
+        uniq.push({ t, fr });
+      }
+      uniq.sort((a, b) => Math.abs(a.t - (at - 8)) - Math.abs(b.t - (at - 8)));
+      cands = uniq;
+    } else {
+      cands = ts.map((t) => ({ t, fr: null }));
+    }
     // Read 3 frames at a time in parallel (12 fast OCRs saturating all readers), judging in nearest-first order.
     for (let q = 0; q < cands.length; q += 3) {
       if (opts.cancelled && opts.cancelled()) return null;
@@ -983,12 +1090,19 @@ async function scanFileNow(file, secs, opts, live) {
       for (let k = 0; k < slice.length; k++) {
         if (hits3[k]) return { t: slice[k].t, hit: hits3[k] };
       }
-      // Words on screen (or a zero-word fuzzy match), but no confirmed word-matched title yet: read that frame again every way.
+      // Words on screen (or a zero-word fuzzy match), but no confirmed word-matched title yet: upgrade matching frames
+      // in this slice in parallel (saturating readers) and pick the first hit in nearest-first order.
+      const toUp = [];
       for (let k = 0; k < slice.length; k++) {
-        if (opts.cancelled && opts.cancelled()) return null;
-        if (runs3[k].weakHit || (runs3[k].read || []).some(hasRealWords)) {
-          const hit = await readFrame({ t: slice[k].t, start: slice[k].t, secs: 0, probe: true, onlyHit: true, minScore: 0.75, frame: slice[k].fr, preRead: runs3[k].read }, i, true, true);
-          if (hit) return { t: slice[k].t, hit };
+        if (runs3[k].weakHit || (runs3[k].read || []).some(hasRealWords)) toUp.push(k);
+      }
+      if (toUp.length && !(opts.cancelled && opts.cancelled())) {
+        const upHits = await Promise.all(toUp.map((k) => readFrame(
+          { t: slice[k].t, start: slice[k].t, secs: 0, probe: true, onlyHit: true, minScore: 0.75, frame: slice[k].fr, preRead: runs3[k].read },
+          i, true, true
+        )));
+        for (let u = 0; u < toUp.length; u++) {
+          if (upHits[u]) return { t: slice[toUp[u]].t, hit: upHits[u] };
         }
       }
     }
@@ -1036,8 +1150,9 @@ async function scanFileNow(file, secs, opts, live) {
         .map((q) => ({ q, score: -Math.min(q.b - q.a, 2) + Math.abs(q.b - near) / 120 + (len ? Math.abs(q.b - q.a - len) : 0) }))
         .sort((x, y) => x.score - y.score).map((x) => x.q)[0];
       const looks = [];
+      let soon = null;
       if (gap) {
-        const soon = await stills(file, gap.b, 12).catch(() => null);
+        soon = await stills(file, gap.b, 12).catch(() => null);
         const dist = (t) => (afterQuiet.length ? Math.min(...afterQuiet.map((d) => Math.abs(t - gap.b - d))) : 0);
         if (afterQuiet.length) looks.push({ t: gap.b + afterQuiet[0], start: gap.b, secs: 0 });
         (soon || []).filter((r) => r.secs >= 1).map((r) => ({ r, score: dist(r.t) / 2 - Math.min(r.secs, 4) }))
@@ -1051,6 +1166,15 @@ async function scanFileNow(file, secs, opts, live) {
       // (The other places come right after it, and count beyond the three.)
       const at = looks.findIndex((l) => l.t === seenAt);
       if (alsoAt.length) looks.splice(at + 1, 0, ...alsoAt.map((t) => ({ t, start: t, secs: 0 })));
+      // A probe that sits inside one of `soon`'s still moments IS a still moment: keep its still span so it isn't held
+      // to non-still strictness (`strict=2`) or discarded before the still moment is read.
+      if (soon && soon.length) {
+        for (const l of looks) {
+          if (l.secs) continue;
+          const st = soon.find((r) => r.secs >= 1 && l.t >= r.start - 0.5 && l.t <= r.start + r.secs + 0.5);
+          if (st) { l.start = st.start; l.secs = st.secs; }
+        }
+      }
       const quickLooks = looks.filter((l, j) => !looks.slice(0, j).some((o) => Math.abs(o.t - l.t) < 1)).slice(0, 3 + alsoAt.length);
       for (const [q, look] of quickLooks.entries()) {
         if (opts.cancelled && opts.cancelled()) break;
@@ -1059,7 +1183,7 @@ async function scanFileNow(file, secs, opts, live) {
         const run = { t: look.t, start: look.start, secs: look.secs, probe: true, rightAfterBlack: true };
         // (This one taken first, then the next one made ahead: making one lets go of any other made before.)
         const reading = readFrame(run, i, true, look.secs ? 0 : 2);
-        makeAhead(quickLooks[q + 1], false);
+        makeAhead(quickLooks.slice(q + 1, q + 1 + AHEAD).map((r) => ({ run: r, readFast: false })));
         const hit = await reading;
         if (hit) { found = true; foundHit = hit; quickHits++; break; }
         // (Read just as the usual search reads it, which so needn't again; but a title read there and not confirmed
@@ -1122,7 +1246,8 @@ async function scanFileNow(file, secs, opts, live) {
       // can't be read went on through 36-51 (most of the time a folder took). Deep Scan still looks everywhere.
       let stillsRead = 0, budget = opts.cardAt != null || opts.cardAfterBlack != null || afterQuiet.length ? 20 : Infinity;
       const skip = (run) => !run || (run.probe && tried.some((t) => Math.abs(t - run.t) < 0.5));
-      for (const [q, run] of tryRuns.entries()) {
+      for (let q = 0; q < tryRuns.length; q++) {
+        const run = tryRuns[q];
         if (opts.cancelled && opts.cancelled()) break;
         if (budget <= 0) break;
         report(i, 0.2 + 0.8 * (k++ / tryRuns.length));
@@ -1132,15 +1257,91 @@ async function scanFileNow(file, secs, opts, live) {
         // the usual search reads one's last frame too, where a card fading in is clearest, and the quick look's
         // thumbnails of only 12 seconds can end a still moment elsewhere; "Out of Toon" was missed that way.)
         if (skip(run)) continue;
+        const likelyNow = (!run.probe && stillsRead < 4) || run.rightAfterBlack;
+        if (!likelyNow) {
+          // Tail of non-likely 4-variant frames: decode clustered still runs in one decodeRange pass when worthwhile
+          // and read 3 frames in parallel per wave to saturate all OCR workers while judging in exact order.
+          const tail = [];
+          for (let q2 = q; q2 < tryRuns.length && tail.length < budget; q2++) {
+            const r2 = tryRuns[q2];
+            if (skip(r2)) continue;
+            if (r2.rightAfterBlack) break; // shouldn't happen once stillsRead >= 4, but preserve order if it does
+            tail.push({ q: q2, run: r2 });
+          }
+          if (tail.length >= 2) {
+            dropAhead();
+            // If >= 6 still runs sit within a <= 90 s stretch, decode them in one 1-fps ffmpeg pass (~0.6 s vs 15 spawns).
+            const stillsTail = tail.filter((x) => x.run.secs >= 1);
+            if (stillsTail.length >= 6) {
+              const tMin = Math.floor(Math.min(...stillsTail.map((x) => x.run.t)));
+              const tMax = Math.ceil(Math.max(...stillsTail.map((x) => x.run.t)));
+              if (tMax - tMin <= 90) {
+                const rng = await taking(decodeRange(file, tMin, tMax - tMin + 1, 480));
+                if (rng) {
+                  for (const x of stillsTail) {
+                    const idx = Math.round(x.run.t) - tMin;
+                    const tInt = tMin + idx;
+                    if (idx >= 0 && idx < rng.length && rng[idx] && tInt >= x.run.start - 0.1 && tInt <= x.run.start + x.run.secs + 0.1) {
+                      x.run.frame = rng[idx];
+                    }
+                  }
+                }
+              }
+            }
+            for (let b = 0; b < tail.length; b += 3) {
+              if (opts.cancelled && opts.cancelled()) break;
+              const wave = tail.slice(b, b + 3);
+              budget -= wave.length;
+              k += wave.length - 1;
+              const hitsW = await Promise.all(wave.map((x) => readFrame(x.run, i, false)));
+              for (let w = 0; w < wave.length; w++) {
+                if (hitsW[w]) { found = true; foundHit = hitsW[w]; break; }
+              }
+              if (found) break;
+            }
+            q = tail[tail.length - 1].q;
+            if (found) break;
+            continue;
+          }
+        }
         budget--;
-        const likelyNow = (!run.probe && ++stillsRead <= 4) || run.rightAfterBlack;
+        if (!run.probe) stillsRead++;
         const reading = readFrame(run, i, likelyNow);
-        if (budget > 0) { const next = tryRuns.slice(q + 1).find((r) => !skip(r)); if (next) makeAhead(next, !((!next.probe && stillsRead < 4) || !!next.rightAfterBlack)); }
+        if (budget > 0) {
+          // (Whether each will be one of the likeliest, as the loop below will count them.)
+          let n = stillsRead;
+          const next = tryRuns.slice(q + 1).filter((r) => !skip(r)).slice(0, Math.min(AHEAD, budget))
+            .map((r) => ({ run: r, readFast: !((!r.probe && ++n <= 4) || !!r.rightAfterBlack) }));
+          makeAhead(next);
+        }
         const hit = await reading;
         if (hit) { found = true; foundHit = hit; break; } // found this cartoon's card
         if (likelyNow && !run.unsure && !run.secs) tried.push(run.t);
       }
+      // Still no first title card: some anthology episodes show a 3-4 s series bumper right after the opening fade before
+      // the episode's own title card (e.g. "Legends of Bikini Bottom" → "The Curse of the Hex"). Probe 4 s and 5.5 s after
+      // the likeliest fade (only when the whole normal pass missed part 0).
+      if (!found && i === 0 && probeBlacks.length && !(opts.cancelled && opts.cancelled())) {
+        bumper: for (const b0 of probeBlacks) {
+          if (b0.a === 0 && b0.b < 5) continue; // skip the file's leading black screen
+          for (const dt of [4, 5.5]) {
+            const tt = b0.b + dt;
+            if (opts.cancelled && opts.cancelled()) break bumper;
+            if (tried.some((x) => Math.abs(x - tt) < 0.8) || texts.some((x) => x.part === 0 && Math.abs(x.t - tt) < 0.8)) continue;
+            const run = { t: tt, start: b0.b, secs: 0, probe: true, rightAfterBlack: true };
+            const hit = await readFrame(run, i, true);
+            if (hit) { found = true; foundHit = hit; break bumper; }
+          }
+        }
       }
+      }
+    }
+    // If a later cartoon's card still wasn't read after the ranked moments, try listening before running the expensive
+    // 360 s "later" search and 66-frame sweep: on unreadable cards (like "The Main Drain" or "Boating Buddies"'s mate),
+    // listening identifies the episode in a few seconds and skips ~20-30 s of fruitless frame decoding and OCR.
+    let heardEarly = false;
+    if (!skipNormal && !found && i > 0 && opts.tryListen && !(opts.cancelled && opts.cancelled())) {
+      if (await opts.tryListen(i)) { found = true; heardEarly = true; }
     }
     // The second cartoon's card isn't where it usually is: a long first cartoon, or a show segment before it
     // (Patchy the Pirate's), pushes it later. Look further on, at the moments straight after a fade to black.
@@ -1187,8 +1388,9 @@ async function scanFileNow(file, secs, opts, live) {
           // Decode once at 960px and downscale in memory to the other sizes (1 ffmpeg spawn instead of 5).
           const fr960 = await taking(decodeFrame(file, tt, 960)).catch(() => null);
           if (!fr960) continue;
-          // If the middle of a still run is pixel-identical to its end that we just read every way, skip duplicating it.
-          if (prevFr && !run.probeTimes && frameDiff(prevFr, fr960) < 2.5) continue;
+          // If the middle of a still run is pixel-identical to its end that we just read every way, skip duplicating it
+          // (unless frame 1 already got a candidate vote that a second frame can confirm).
+          if (prevFr && !run.probeTimes && !Object.keys(votes).length && frameDiff(prevFr, fr960) < 2.5) continue;
           prevFr = fr960;
           n++; frames++;
           if (opts.onProgress) opts.onProgress(Math.min(1, (i + 0.2 + 0.8 * Math.min(1, n / (cands.length * 2))) / wins.length));
@@ -1196,12 +1398,16 @@ async function scanFileNow(file, secs, opts, live) {
           let hit = null, hitTexts = null;
           const tryWave = async (sizes) => {
             const job = { off: false };
-            const made = sizes.map((width) => {
-              const sfr = width === 960 ? fr960 : scaleFrame(fr960, width);
+            const made = await Promise.all(sizes.map(async (width) => {
+              // 400px is a non-integer downscale of 960px (2.4x) where ffmpeg's bicubic filter preserves thin
+              // cartoon strokes better than box downscaling (needed for hard cards like S06E12 "Choir Boys").
+              const sfr = width === 960 ? fr960 : width === 400
+                ? (await taking(decodeFrame(file, tt, 400)).catch(() => null)) || scaleFrame(fr960, 400)
+                : scaleFrame(fr960, width);
               const imgs = width === 480 || width === 400 ? fastVariants(sfr).concat(extraVariants(sfr)) : fastVariants(sfr);
               imgs.preview = fr960.preview;
               return imgs;
-            });
+            }));
             const readsOf = made.map((imgs) => ['11', '6'].map((psm) => { const r = readMany(imgs, psm, job); r.catch(() => {}); return r; }));
             for (const [wi, width] of sizes.entries()) {
               if (opts.onPeek && made[wi].preview && width === 480) opts.onPeek({ part: i, t: tt, image: made[wi].preview, deep: true });
@@ -1243,10 +1449,10 @@ async function scanFileNow(file, secs, opts, live) {
     // cartoon to look for, so stop here. (Before, Shelf searched the rest of the video for one, which was
     // slow and could turn up a false second episode.)
     if (found && opts.fillsVideo && opts.fillsVideo(foundHit)) { parts = i + 1; break; }
-    if (i > 0 && !found && !(opts.cancelled && opts.cancelled())) {
+    if (i > 0 && (!found || heardEarly) && !(opts.cancelled && opts.cancelled())) {
       // A short still moment between two black fades (black → card → black) is a title card even
       // when its lettering can't be read: a new cartoon starts here.
-      const bl = runs.blacks || [];
+      const bl = (runs && runs.blacks) || [];
       const sandwich = bl.find((b1, j) => bl[j + 1] && bl[j + 1].a - b1.b >= 1 && bl[j + 1].a - b1.b <= 5);
       if (sandwich) texts.push({ part: i, t: Math.round((sandwich.b + 0.5) * 10) / 10, start: sandwich.b, texts: [], boundary: true });
     }

@@ -37,6 +37,7 @@ ok('no answer when nothing stands out, or too little was said', () => {
 
 ok('words are compared plainly (plurals, -ing, possessives, stop words)', () => {
   assert.deepStrictEqual(P.heardWords("The toilets' exploding, Jamie's bullets"), ['toilet', 'explod', 'jamie', 'bullet']);
+  assert.deepStrictEqual(P.heardWords('Wizzle wishes on beaches and boxes'), ['wizzle', 'wish', 'beach', 'box']);
 });
 
 ok('a file whose name has a title: clear evidence of another episode asks; weak evidence leaves the title', () => {

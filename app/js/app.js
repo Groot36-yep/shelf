@@ -582,7 +582,8 @@
       var heldFor = function (i) { var h = {}; Object.keys(heldBy).forEach(function (k) { if (heldBy[k] !== i) h[k] = 1; }); return h; };
       first = first.map(function (r, gi) {
         var i = group[gi];
-        if (!r || !/long enough for \d+ episodes/.test(r.note || '') || !Object.keys(heldFor(i)).length) return r;
+        var guessed = r && !r.sure && (r.how === 'card' || r.how === 'heard') && r.entries && r.entries.some(function (e) { return e.card == null; });
+        if (!r || (!guessed && !/long enough for \d+ episodes/.test(r.note || '')) || !Object.keys(heldFor(i)).length) return r;
         return P.resolveEpisode(i.parsed, list, fileCtxOf(i, { held: heldFor(i) }));
       });
       var read = first.filter(function (r) { return r && (r.how === 'card' || r.how === 'heard'); }), off = read.filter(P.nameWasOff).length;
