@@ -19,6 +19,7 @@ const posix = path.posix;
 const os = require('os');
 const crypto = require('crypto');
 const S = require('./server');
+const { XferPool, STRIPE_MIN } = require('./xferpool');
 
 const MAX_FILES = 50000;
 const MAX_LIST = 20000;
@@ -36,10 +37,15 @@ function cleanName(n) {
 /** A name from the server, made safe to save on Windows (characters Windows refuses become "_"). */
 const RESERVED = /^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$/i;
 function winSafe(n) {
-  let s = String(n).replace(/[<>:"|?*\\\x00-\x1f]/g, '_').replace(/[. ]+$/, '');
-  if (!s) s = '_';
+  let s = String(n).replace(/[<>:"|?*\\/\x00-\x1f]/g, '_').replace(/[. ]+$/, '');
+  if (!s || s === '.' || s === '..') s = '_';
+  s = s.slice(0, 240).replace(/[. ]+$/, '') || '_';
   if (RESERVED.test(s)) s = '_' + s;
-  return s.slice(0, 240);
+  return s;
+}
+function insideLocal(root, target) {
+  const rel = path.relative(path.resolve(root), path.resolve(target));
+  return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
 }
 /** "Name (2).mkv" — the next free name for Keep Both. taken(name) says whether a name is in use. */
 function keepBothName(name, taken, isDir) {
@@ -120,13 +126,15 @@ async function listLocal(dir) {
 /** Every file under a server folder: [{ rel, src, size, mtime }] and its folders [rel]. */
 async function walkRemote(s, top, out, dirs, rel, depth) {
   if (out.length >= MAX_FILES || depth > 40) return;
-  const list = await listRemote(s, top);
-  for (const e of list.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))) {
+  const list = (await listRemote(s, top)).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+  const subDirs = [];
+  for (const e of list) {
     const r = rel ? rel + '/' + e.name : e.name;
     const full = posix.join(top, e.name);
-    if (e.dir) { if (e.link) continue; dirs.push(r); await walkRemote(s, full, out, dirs, r, depth + 1); }
+    if (e.dir) { if (e.link) continue; dirs.push(r); subDirs.push({ full, r }); }
     else if (out.length < MAX_FILES) out.push({ rel: r, src: full, size: e.size, mtime: e.mtime });
   }
+  await eachLimit(subDirs, 6, async (d) => { await walkRemote(s, d.full, out, dirs, d.r, depth + 1); });
 }
 async function walkLocal(top, out, dirs, rel, depth) {
   if (out.length >= MAX_FILES || depth > 40) return;
@@ -148,7 +156,8 @@ async function walkLocal(top, out, dirs, rel, depth) {
 // ---- Copying one file from the server to this PC (resumes; written in order, so a stopped copy is a clean start) ----
 function pullPump(s, rh, fh, offset, size, hash, o) {
   const sftp = s.sftp;
-  const CHUNK = 128 * 1024, MAX_IN_FLIGHT = 24, stall = s.stallMs || 60000;
+  const tuned = typeof s.sftpTuning === 'function' ? s.sftpTuning('read') : { chunk: 128 * 1024, inFlight: 24 };
+  const CHUNK = tuned.chunk, MAX_IN_FLIGHT = tuned.inFlight, stall = s.stallMs || 60000;
   return new Promise((resolve, reject) => {
     let next = offset, writeAt = offset, inFlight = 0, failed = false, writing = false;
     const ready = new Map();
@@ -205,9 +214,11 @@ async function pull(s, remote, part, size, o) {
   const hash = crypto.createHash('sha256');
   const fh = await fsp.open(part, offset ? 'r+' : 'w');
   let rh = null;
+  // Overlap server-side SHA-256 with the download so remote hashing adds zero extra wait at the end.
+  const remoteShaP = o.verify === false ? Promise.resolve(null) : s.sha256(remote).catch(() => null);
   try {
     if (offset) {
-      const buf = Buffer.allocUnsafe(1 << 20);
+      const buf = Buffer.allocUnsafe(4 << 20);
       for (let pos = 0; pos < offset;) {
         const { bytesRead } = await fh.read(buf, 0, Math.min(buf.length, offset - pos), pos);
         if (!bytesRead) break;
@@ -226,7 +237,7 @@ async function pull(s, remote, part, size, o) {
   if (got.size !== size) throw problem('LOST', 'The file didn’t arrive complete.');
   if (o.verify === false) return 'size';
   if (o.onCheck) o.onCheck();
-  const theirs = await s.sha256(remote);
+  const theirs = await remoteShaP;
   if (!theirs) return 'size';
   if (theirs !== hash.digest('hex')) { await fsp.rm(part, { force: true }); throw problem('BAD_COPY', 'The copy on this PC didn’t match the server’s. It was removed so it can be copied again.'); }
   return 'sha256';
@@ -396,11 +407,12 @@ function setup(ctx, api) {
     await s.p((cb) => s.sftp.rename(a, b, cb)).catch((e) => { throw S.friendly(e, host()); });
     return b;
   }));
-  // Never: the top of the disk, folders right under it (/home, /mnt…), your home folder, or a Plex library folder itself.
+  // Never: the top of the disk, folders right under it (/home, /mnt…), your home folder, a Plex library folder,
+  // or any folder above them (deleting a parent would wipe out your libraries or home).
   function protectedRemote(p) {
     const c = cfg() || {};
     const keep = [c.home, c.movies, c.tv, c.music].concat(...(c.libraries || []).map((l) => l.folders || [])).map(S.cleanRoot).filter(Boolean);
-    return p.split('/').filter(Boolean).length < 2 || keep.includes(p);
+    return p.split('/').filter(Boolean).length < 2 || keep.some((k) => k === p || k.startsWith(p + '/'));
   }
   handle('shelf:xferDelete', async (paths) => {
     const list = (Array.isArray(paths) ? paths : []).slice(0, 1000).map(S.cleanRoot).filter(Boolean);
@@ -485,6 +497,10 @@ function setup(ctx, api) {
           const parts = f.rel ? f.rel.split('/') : [];
           const segs = direction === 'down' ? parts.map(winSafe) : parts;
           f.dst = f.rel ? join(destDir, j.top, ...segs) : join(destDir, j.top);
+          if (direction === 'down' && !insideLocal(destDir, f.dst)) {
+            f.blocked = 'That file’s name points outside the folder you chose.';
+            continue;
+          }
           const dir = direction === 'down' ? path.dirname(f.dst) : posix.dirname(f.dst);
           const base = direction === 'down' ? path.basename(f.dst) : posix.basename(f.dst);
           const e = j.blocked ? null : (await existing(dir)).get(lowerKey(base));
@@ -556,9 +572,10 @@ function setup(ctx, api) {
   // For this PC the free name is known now; for the server it's checked again right before the copy.
   function existsSyncish(direction, dir, n) { return direction === 'down' ? fs.existsSync(path.join(dir, n)) : false; }
 
-  // ---- The queue: one file at a time, as fast as the network goes ----
+  // ---- The queue: multi-worker parallel transfers, as fast as the network goes ----
   let jobs = [], nextJob = 1, running = false;
   let conn = null, opening = null, idle = null;
+  const pool = new XferPool();
   async function open() {
     clearTimeout(idle);
     if (conn && !conn.closed) return conn;
@@ -569,9 +586,9 @@ function setup(ctx, api) {
   }
   function hangUpLater() {
     clearTimeout(idle);
-    idle = setTimeout(() => { if (!running && conn) { conn.close(); conn = null; } }, 30000);
+    idle = setTimeout(() => { if (!running) { if (conn) { conn.close(); conn = null; } pool.close().catch(() => {}); } }, 30000);
   }
-  function dropConn() { if (conn) { conn.close(); conn = null; } }
+  function dropConn() { if (conn) { conn.close(); conn = null; } pool.close().catch(() => {}); }
 
   function addJob(direction, j) {
     const job = {
@@ -640,20 +657,111 @@ function setup(ctx, api) {
           else await s.mkdirp(d);
         }
       });
-      for (const f of job.files) {
-        if (job.stop) break;
-        if (f.state !== 'waiting') continue;
+      // Pipeline server-side SHA-256 + rename for uploads so the next file starts transferring immediately.
+      let checking = Promise.resolve(), fatalAuth = false;
+      const scheduleFinish = (f, fn) => {
+        const prev = checking;
+        checking = (async () => {
+          await prev;
+          try {
+            await fn();
+            if (f.state === 'waiting') f.state = 'done';
+            if (job.direction === 'up') touched.add(posix.dirname(f.dst));
+          } catch (e) {
+            const err = S.friendly(e, host());
+            if (err.code !== 'STOPPED') {
+              f.state = 'failed'; f.error = err.message;
+              log('Server Files: a file didn’t copy (' + (err.code || 'OTHER') + ')');
+            }
+          }
+          emit();
+        })();
+      };
+
+      const waiting = job.files.filter((f) => f.state === 'waiting');
+      let wi = 0;
+      while (wi < waiting.length && !job.stop && !fatalAuth) {
+        const f = waiting[wi];
+        if (f.state !== 'waiting') { wi++; continue; }
+        // Group consecutive small files (< 4 MiB) and copy them concurrently across warm workers.
+        if (f.size < STRIPE_MIN && wi + 1 < waiting.length && waiting[wi + 1].size < STRIPE_MIN) {
+          const batch = [];
+          while (wi < waiting.length && waiting[wi].size < STRIPE_MIN && batch.length < 32) {
+            if (waiting[wi].state === 'waiting') batch.push(waiting[wi]);
+            wi++;
+          }
+          const s0 = await withRetry(job, async (s) => s);
+          const inFlightBytes = new Map();
+          const updateBatchCur = () => {
+            let sum = 0;
+            for (const v of inFlightBytes.values()) sum += v;
+            job.cur = sum;
+            tick();
+          };
+          job.current = batch[0].rel || job.name; job.phase = 'copy';
+          lastBytes = counted(job); lastAt = Date.now();
+          emit();
+          await pool.runConcurrent(s0, batch, async (slot, bf) => {
+            if (job.stop || fatalAuth || bf.state !== 'waiting') return;
+            job.current = bf.rel || job.name;
+            inFlightBytes.set(bf, 0);
+            try {
+              await withRetry(job, async (s) => {
+                inFlightBytes.set(bf, 0);
+                const opts = {
+                  verify: verifyOn(), stopped: () => !!job.stop, slot,
+                  onBytes: (n) => { inFlightBytes.set(bf, (inFlightBytes.get(bf) || 0) + n); updateBatchCur(); },
+                  onCheck: () => { job.phase = 'check'; emit(); }
+                };
+                if (job.direction === 'up') await copyUp(s, bf, opts); else await copyDown(s, bf, opts);
+              });
+              if (bf.state === 'waiting') bf.state = 'done';
+              if (job.direction === 'up') touched.add(posix.dirname(bf.dst));
+            } catch (e) {
+              const err = S.friendly(e, host());
+              if (err.code === 'STOPPED') return;
+              bf.state = 'failed'; bf.error = err.message;
+              log('Server Files: a file didn’t copy (' + (err.code || 'OTHER') + ')');
+              if (/^(HOST_|AUTH|NO_LOGIN|NO_SERVER)/.test(err.code)) {
+                fatalAuth = true;
+                job.files.forEach((x) => { if (x.state === 'waiting') { x.state = 'failed'; x.error = err.message; } });
+              }
+            } finally {
+              inFlightBytes.delete(bf);
+              updateBatchCur();
+            }
+          });
+          job.cur = 0; job.phase = '';
+          continue;
+        }
+        wi++;
         job.current = f.rel || job.name; job.cur = 0; job.phase = 'copy';
         lastBytes = counted(job); lastAt = Date.now();
         emit();
+        let handed = false;
         try {
           await withRetry(job, async (s) => {
             job.cur = 0;
-            const opts = { verify: verifyOn(), stopped: () => !!job.stop, onBytes: (n) => { job.cur += n; tick(); }, onCheck: () => { job.phase = 'check'; emit(); } };
-            if (job.direction === 'up') await copyUp(s, f, opts); else await copyDown(s, f, opts);
+            const hasMore = wi < waiting.length;
+            const opts = {
+              verify: verifyOn(), stopped: () => !!job.stop, later: job.direction === 'up' && hasMore,
+              onBytes: (n) => { job.cur += n; tick(); },
+              onCheck: () => { job.phase = 'check'; emit(); }
+            };
+            if (job.direction === 'up') {
+              const res = await copyUp(s, f, opts);
+              if (res && res.finish) {
+                handed = true;
+                scheduleFinish(f, res.finish);
+              }
+            } else {
+              await copyDown(s, f, opts);
+            }
           });
-          if (f.state === 'waiting') f.state = 'done';
-          if (job.direction === 'up') touched.add(posix.dirname(f.dst));
+          if (!handed) {
+            if (f.state === 'waiting') f.state = 'done';
+            if (job.direction === 'up') touched.add(posix.dirname(f.dst));
+          }
         } catch (e) {
           const err = S.friendly(e, host());
           if (err.code === 'STOPPED') break;
@@ -662,6 +770,7 @@ function setup(ctx, api) {
           if (/^(HOST_|AUTH|NO_LOGIN|NO_SERVER)/.test(err.code)) { job.files.forEach((x) => { if (x.state === 'waiting') { x.state = 'failed'; x.error = err.message; } }); break; }
         } finally { if (!(job.stop && f.state === 'waiting')) job.cur = 0; job.phase = ''; } // paused: what arrived still shows
       }
+      await checking;
     } catch (e) {
       const err = S.friendly(e, host());
       if (err.code !== 'STOPPED') job.files.forEach((x) => { if (x.state === 'waiting') { x.state = 'failed'; x.error = err.message; } });
@@ -713,8 +822,21 @@ function setup(ctx, api) {
       if (sameFile(f, { size: there.size, mtime: there.mtime })) { f.state = 'skipped'; return; }
       throw problem('EXISTS', 'A file with this name showed up on the server meanwhile, so it was left alone.');
     }
-    await s.upload(f.src, f.dst, { verify: o.verify, replace: !!f.replace, stopped: o.stopped, onBytes: o.onBytes, onCheck: o.onCheck });
+    if (o.slot && o.slot.alive) {
+      await pool._call(o.slot, { op: 'upFile', local: f.src, remote: f.dst, verify: o.verify, replace: !!f.replace, mtime: f.mtime }, o.onBytes);
+      return null;
+    }
+    const res = await pool.upload(s, f.src, f.dst, { verify: o.verify, replace: !!f.replace, later: !!o.later, stopped: o.stopped, onBytes: o.onBytes, onCheck: o.onCheck });
+    if (res && res.finish) {
+      return {
+        finish: async () => {
+          await res.finish();
+          await s.p((cb) => s.sftp.utimes(f.dst, f.mtime, f.mtime, cb)).catch(() => {});
+        }
+      };
+    }
     await s.p((cb) => s.sftp.utimes(f.dst, f.mtime, f.mtime, cb)).catch(() => {}); // the same date as on this PC
+    return null;
   }
   async function copyDown(s, f, o) {
     const st = await s.stat(f.src);
@@ -729,7 +851,13 @@ function setup(ctx, api) {
       throw problem('EXISTS', 'A file with this name showed up on this PC meanwhile, so it was left alone.');
     }
     const part = partOfLocal(f.dst);
-    try { await pull(s, f.src, part, f.size, o); } catch (e) {
+    try {
+      if (o.slot && o.slot.alive) {
+        await pool._call(o.slot, { op: 'downFile', remote: f.src, part, size: f.size, verify: o.verify }, o.onBytes);
+      } else {
+        await pool.download(s, f.src, part, f.size, o);
+      }
+    } catch (e) {
       if (e && (e.code === 'ENOSPC')) throw problem('FULL', 'This PC’s drive is full.');
       if (e && (e.code === 'EPERM' || e.code === 'EACCES')) throw problem('FOLDER', 'Windows won’t let Shelf save in that folder.');
       throw e;
@@ -753,7 +881,7 @@ function setup(ctx, api) {
     const job = jobs.find((j) => j.id === Number(id));
     if (!job) return snapshot();
     if (what === 'pause') {
-      if (job.state === 'running') job.stop = 'pause';
+      if (job.state === 'running') { job.stop = 'pause'; pool.abortAll(); }
       else if (job.state === 'waiting') job.state = 'paused';
     } else if (what === 'resume') {
       if (job.state === 'paused') { job.state = 'waiting'; kick(); }
@@ -763,7 +891,7 @@ function setup(ctx, api) {
         if (job.files.some((f) => f.state === 'waiting')) { job.state = 'waiting'; kick(); }
       }
     } else if (what === 'cancel') {
-      if (job.state === 'running') job.stop = 'cancel';
+      if (job.state === 'running') { job.stop = 'cancel'; pool.abortAll(); }
       else if (job.state === 'done' || job.state === 'failed') jobs = jobs.filter((j) => j !== job);
       else await cancelled(job);
     }
@@ -788,4 +916,4 @@ function setup(ctx, api) {
   };
 }
 
-module.exports = { setup, cleanName, winSafe, keepBothName, sameFile, commonParent, pull, removeRemote, systemFolder };
+module.exports = { setup, cleanName, winSafe, keepBothName, sameFile, commonParent, pull, removeRemote, systemFolder, insideLocal };

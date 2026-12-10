@@ -210,7 +210,7 @@ ok('names made safe for Windows, Keep Both names, “same size and date”, the 
     const del = await call('shelf:xferDelete', ['/mnt/media/Movies/Newer Stuff', '/mnt/media/Movies/Fast.mkv']);
     assert.deepStrictEqual(del, { deleted: 2, failed: [] });
     assert.ok(![...slow.dirs].some((d) => d.includes('Newer Stuff')) && !slow.files.has('/srv/disk1/Movies/Fast.mkv'));
-    for (const p of ['/mnt/media/Movies', '/mnt', '/', '/home/me', '/mnt/media/TV']) await assert.rejects(call('shelf:xferDelete', [p]), /\[FOLDER\]/, p);
+    for (const p of ['/mnt/media/Movies', '/mnt/media', '/mnt', '/', '/home/me', '/home', '/mnt/media/TV']) await assert.rejects(call('shelf:xferDelete', [p]), /\[FOLDER\]/, p);
     await assert.rejects(call('shelf:xferRename', '/mnt/media', 'Movies', 'Films'), /\[FOLDER\]/);
     await assert.rejects(call('shelf:xferMkdir', 'pc', process.env.SystemRoot || 'C:\\Windows', 'x'), /\[FOLDER\]/);
     if (process.platform === 'win32') await assert.rejects(call('shelf:xferPlan', 'down', ['/mnt/media/Movies/Charade.mkv'], process.env.SystemRoot || 'C:\\Windows'), /\[FOLDER\]/);

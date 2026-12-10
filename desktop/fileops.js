@@ -180,7 +180,8 @@ async function moveNoOverwrite(from, to) {
 
 async function copyNoOverwrite(from, to) {
   await fsp.copyFile(from, to, fs.constants.COPYFILE_EXCL);
-  const st = await fsp.stat(from);
+  const [st, copied] = await Promise.all([fsp.stat(from), fsp.stat(to)]);
+  if (st.size !== copied.size) { await fsp.unlink(to).catch(() => {}); throw new Error('Copy check failed'); }
   await fsp.utimes(to, st.atime, st.mtime); // same timestamp, so undo can recognise its own copy
 }
 
@@ -192,18 +193,39 @@ async function copyNoOverwrite(from, to) {
 async function run(ops, opts) {
   const library = path.resolve(opts.library);
   const mode = ['move', 'copy', 'link'].includes(opts.mode) ? opts.mode : 'move';
-  const results = [];
+  const results = new Array(ops.length);
   const journal = { when: new Date().toISOString(), mode, library, done: [] };
   const realLibrary = await fsp.realpath(library).catch(() => null);
-  let n = 0;
-  for (const op of ops) {
-    n++;
+  let doneCount = 0;
+
+  // Coalesce frequent journal writes on large batches while guaranteeing every completed op is flushed before return.
+  let journalDirty = false, journalChain = Promise.resolve(), lastJournalAt = 0;
+  const flushJournal = (force) => {
+    if (!opts.journalPath) return Promise.resolve();
+    journalDirty = true;
+    const now = Date.now();
+    if (!force && now - lastJournalAt < 250) return Promise.resolve();
+    lastJournalAt = now;
+    journalChain = journalChain.then(async () => {
+      if (!journalDirty) return;
+      journalDirty = false;
+      await writeJournal(opts.journalPath, journal);
+    });
+    return journalChain;
+  };
+
+  // Reserve destination paths up front so concurrent plain copy/move ops never race on the same filename.
+  const reserved = new Set();
+  const keyOf = (p) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
+
+  async function execOne(op, idx) {
     const res = { source: op.source, ok: false };
-    results.push(res);
+    results[idx] = res;
+    let reservedKey = '';
     try {
       const from = path.resolve(String(op.source));
       if (!opts.allowed || !opts.allowed.has(from)) throw new Error('Not a file you picked');
-      if (Array.isArray(op.split)) { await runSplit(op, from, library, opts, res, journal); if (opts.onProgress) opts.onProgress({ done: n, total: ops.length }); continue; }
+      if (Array.isArray(op.split)) { await runSplit(op, from, library, opts, res, journal); if (opts.onProgress) opts.onProgress({ done: ++doneCount, total: ops.length }); return; }
       if (!Array.isArray(op.folder) || !op.folder.length || op.folder.length > 4) throw new Error('Bad destination');
       const dir = path.join(library, ...op.folder.map(safeName));
       const wantExt = path.extname(String(op.file));
@@ -214,30 +236,33 @@ async function run(ops, opts) {
       const fileName = safeName(String(op.file).slice(0, -wantExt.length)) + wantExt;
       const to = path.join(dir, fileName);
       if (!inside(library, to)) throw new Error('Destination is outside your library');
-      if (path.resolve(to) === from) { res.ok = true; res.skipped = 'Already has this name'; continue; }
+      if (path.resolve(to) === from) { res.ok = true; res.skipped = 'Already has this name'; if (opts.onProgress) opts.onProgress({ done: ++doneCount, total: ops.length }); return; }
+      const dk = keyOf(to);
+      if (reserved.has(dk)) { res.skipped = 'A file with this name already exists'; if (opts.onProgress) opts.onProgress({ done: ++doneCount, total: ops.length }); return; }
+      reserved.add(dk); reservedKey = dk;
       if (!(await exists(from))) throw new Error('File not found (was it moved?)');
       // Only the capital letters change: on Windows and macOS that's the same file, not a clash.
       const caseOnly = await sameFileOtherCase(from, path.resolve(to));
-      if (caseOnly && mode !== 'move') { res.ok = true; res.skipped = 'Already in your library'; continue; }
-      if (!caseOnly && await exists(to)) { res.skipped = 'A file with this name already exists'; continue; }
+      if (caseOnly && mode !== 'move') { res.ok = true; res.skipped = 'Already in your library'; if (opts.onProgress) opts.onProgress({ done: ++doneCount, total: ops.length }); return; }
+      if (!caseOnly && await exists(to)) { res.skipped = 'A file with this name already exists'; if (opts.onProgress) opts.onProgress({ done: ++doneCount, total: ops.length }); return; }
       await checkInsideReal(dir, realLibrary);
       await fsp.mkdir(dir, { recursive: true });
       // A song with new tags (and cover): see runTagged.
       if (shrink) {
         await runShrink(op, from, to, dir, shrink, mode, opts, res, journal);
-        if (opts.onProgress) opts.onProgress({ done: n, total: ops.length });
-        continue;
+        if (opts.onProgress) opts.onProgress({ done: ++doneCount, total: ops.length });
+        return;
       }
       if (op.music && op.music.tags && mode !== 'link' && AUDIO_EXT.includes(path.extname(from).slice(1).toLowerCase())) {
         await runTagged(op, from, to, dir, caseOnly, mode, opts, res, journal);
-        if (opts.onProgress) opts.onProgress({ done: n, total: ops.length });
-        continue;
+        if (opts.onProgress) opts.onProgress({ done: ++doneCount, total: ops.length });
+        return;
       }
       // A video with a loud start (a channel's logo) turned down: a new copy, like a song made smaller.
       if ((op.quiet || op.tracks) && mode !== 'link' && !caseOnly && (op.quiet ? opts.quieten : opts.retrack)) {
         await runQuiet(op, from, to, mode, opts, res, journal);
-        if (opts.onProgress) opts.onProgress({ done: n, total: ops.length });
-        continue;
+        if (opts.onProgress) opts.onProgress({ done: ++doneCount, total: ops.length });
+        return;
       }
       if (caseOnly) await renameCase(from, to);
       else if (mode === 'move') await moveNoOverwrite(from, to);
@@ -247,12 +272,20 @@ async function run(ops, opts) {
       res.to = to;
       if (op.music && mode === 'link') res.note = 'Hard-linked: the link and your original are one file, so its tags were left as they are.';
       journal.done.push(caseOnly ? { from, to, caseOnly: true } : { from, to });
-      if (opts.journalPath) await writeJournal(opts.journalPath, journal); // saved as we go
+      await flushJournal(false);
     } catch (e) {
       res.error = e.code === 'EEXIST' ? 'A file with this name already exists' : e.code === 'EXDEV' ? 'Hard links only work on the same drive' : (e.message || String(e));
+    } finally {
+      if (reservedKey && !res.ok) reserved.delete(reservedKey);
     }
-    if (opts.onProgress) opts.onProgress({ done: n, total: ops.length });
+    if (opts.onProgress) opts.onProgress({ done: ++doneCount, total: ops.length });
   }
+
+  // Run ops sequentially so OS copyFile/rename keeps sequential disk I/O without NTFS/HDD thrashing,
+  // while coalesced journal writes avoid rewriting journal.json on every file in large batches.
+  for (let i = 0; i < ops.length; i++) await execOne(ops[i], i);
+  if (journal.done.length) await flushJournal(true);
+  await journalChain;
   return { results, journal };
 }
 
