@@ -66,10 +66,9 @@ async function thumbnails(file, from, len) {
     } catch (e) { /* the processor takes over */ }
     hwaccel.failed(plan.method);
   }
-  // Skipping the deblocking filter (and non-reference frames on long windows) keeps the black fades and stills intact
-  // while cutting H.264 CPU decode time by ~35-40%.
-  const cpuIn = fast ? ['-skip_loop_filter', 'all', '-skip_frame', 'noref'] : ['-skip_loop_filter', 'all'];
-  return run(cpuIn, `fps=${RATE},scale=${TW}:${TH}:flags=fast_bilinear,format=gray`);
+  // Skipping the deblocking filter decodes every frame (keeping all black fades and still runs intact)
+  // while trimming H.264 CPU thumbnail decode time.
+  return run(['-skip_loop_filter', 'all'], `fps=${RATE},scale=${TW}:${TH}:flags=fast_bilinear,format=gray`);
 }
 // Recent stills and silence lookups are kept in memory so a Deep Scan straight after a normal scan doesn't
 // decode the same minutes of video all over again.
@@ -168,7 +167,7 @@ function rankRuns(runs, likely) {
   const afterBlack = (r) => blacks.some((b) => r.start >= b.b - 0.6 && r.start - b.b <= 25);
   // Straight out of a black moment (within 1.5 s): where a title card almost always is.
   return runs.map((r) => { r.rightAfterBlack = blacks.some((b) => r.start >= b.b - 0.6 && r.start - b.b <= 1.5); return r; })
-    .map((r) => ({ r, score: Math.abs(r.t - likely) / 30 - (afterBlack(r) ? 3 : 0) - (r.rightAfterBlack ? 4 : 0) - Math.min(r.secs, 5) / 2.5 }))
+    .map((r) => ({ r, score: Math.abs(r.t - likely) / 30 - (afterBlack(r) ? 3 : 0) - (r.rightAfterBlack ? 4 : 0) - Math.min(r.secs, 4) / 4 }))
     .sort((x, y) => x.score - y.score).map((x) => x.r);
 }
 
@@ -427,7 +426,7 @@ async function decodeRange(file, from, count, width) {
   const frameBytes = W * H * 3;
   const raw = await runCapture(ffmpegPath(), [
     '-hide_banner', '-loglevel', 'error', '-nostdin', '-ss', String(Math.max(0, from)), '-t', String(count), '-i', file,
-    '-an', '-sn', '-dn', '-vf', `fps=1,scale=${W}:${H}:flags=fast_bilinear,format=gbrp`, '-f', 'rawvideo', '-'
+    '-an', '-sn', '-dn', '-vf', `fps=1,scale=${W}:${H},format=gbrp`, '-f', 'rawvideo', '-'
   ], 120000, frameBytes * (count + 4)).catch(() => null);
   if (!raw || raw.length < frameBytes) return null;
   const n = Math.floor(raw.length / frameBytes), out = [];
@@ -451,24 +450,25 @@ function fastVariants(fr) {
   fr._fast = out;
   return out;
 }
-// Cool-over-warm (blue/purple lettering on yellow/orange/sand) and warm-over-neutral (red lettering on grey/white).
+// Mean luma difference between two decoded frames of the same size (detects identical static stills).
+function frameDiff(a, b) {
+  if (!a || !b || !a.y || !b.y || a.y.length !== b.y.length) return 99;
+  const ay = a.y, by = b.y; let s = 0, cnt = 0;
+  for (let k = 0; k < ay.length; k += 16) { s += Math.abs(ay[k] - by[k]); cnt++; }
+  return s / (cnt || 1);
+}
+// Cool-over-warm lettering (blue/purple lettering on yellow/orange/sand, e.g. Karate Star / Atlantis SquarePantis).
+// Only produced when the frame actually has meaningful blue-over-green contrast so ordinary frames don't pay an extra OCR.
 function contrastMask(a, b, keep, minCut) {
-  const n = a.length, diff = new Uint8Array(n);
+  const n = a.length; let strong = 0;
+  for (let k = 0; k < n; k += 4) if (a[k] - b[k] > 45) strong++;
+  if (strong / (n / 4) < 0.015) return null;
+  const diff = new Uint8Array(n);
   for (let k = 0; k < n; k++) { const v = a[k] - b[k]; diff[k] = v > 0 ? v : 0; }
   const hist = new Uint32Array(256); for (let k = 0; k < n; k++) hist[diff[k]]++;
   let acc = 0, cut = 255; const target = n * (1 - keep);
   for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc >= target) { cut = v; break; } }
   cut = Math.max(cut, minCut || 25);
-  const out = new Uint8Array(n); for (let k = 0; k < n; k++) out[k] = diff[k] > cut ? 0 : 255;
-  return out;
-}
-function warmMask(r, g, b, keep) {
-  const n = r.length, diff = new Uint8Array(n);
-  for (let k = 0; k < n; k++) { const m = g[k] > b[k] ? g[k] : b[k]; const v = r[k] - m; diff[k] = v > 0 ? v : 0; }
-  const hist = new Uint32Array(256); for (let k = 0; k < n; k++) hist[diff[k]]++;
-  let acc = 0, cut = 255; const target = n * (1 - keep);
-  for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc >= target) { cut = v; break; } }
-  cut = Math.max(cut, 30);
   const out = new Uint8Array(n); for (let k = 0; k < n; k++) out[k] = diff[k] > cut ? 0 : 255;
   return out;
 }
@@ -478,7 +478,7 @@ function extraVariants(fr) {
   if (fr._extra) return fr._extra;
   if (!fr._info) fastVariants(fr);
   const { W, h, plane, r, g, b, y } = fr;
-  const { layers: letters, lab, count, K } = fr._info;
+  const { layers: letters } = fr._info;
   const out = [];
   const pushMask = (m, mw, mh) => { if (m && maskUsable(m)) out.push(pgm(mw || W, mh || h, m)); };
   // Slanted lettering turned level.
@@ -488,16 +488,14 @@ function extraVariants(fr) {
   if (letters[1]) { const both = new Uint8Array(plane); for (let k = 0; k < plane; k++) both[k] = letters[0][k] & letters[1][k]; pushMask(both); }
   pushMask(brightOnly(g, 0.18));
   pushMask(contrastMask(b, g, 0.18, 25));
-  pushMask(warmMask(r, g, b, 0.15));
   const white = whiteOnly(r, g, b);
   if (maskUsable(white)) {
     out.push(pgm(W, h, white));
     for (const deg of [5, -5]) { const t2 = W > 640 ? turnedHalf(white, W, h, deg) : turned(white, W, h, deg); out.push(pgm(t2.w, t2.h, t2.data)); }
   }
   pushMask(colourful(r, g, b, 0.2));
-  // Reuse the K=8 colour clusters already computed by letteringInfo instead of running k-means a second time.
-  const order = Array.from({ length: K }, (_, q) => q).filter((q) => count[q] / plane >= 0.03 && count[q] / plane <= 0.5).sort((x, y2) => count[x] - count[y2]).slice(0, 6);
-  for (const q of order) { const m = new Uint8Array(plane); for (let k = 0; k < plane; k++) m[k] = lab[k] === q ? 0 : 255; out.push(pgm(W, h, m)); }
+  // 5-colour clustering keeps shaded/gradient cartoon letters whole (unlike K=8 which splits them into pieces).
+  for (const m of colourLayers(r, g, b, 5)) pushMask(m);
   out.push(pgm(W, h, g));
   pushMask(brightOnly(y, 0.18));
   pushMask(brightOnly(r, 0.18));
@@ -775,13 +773,12 @@ async function scanFileNow(file, secs, opts, live) {
   // thumbnails are only made if it doesn't; until then they're made meanwhile, as before.
   const quick = opts.quick !== false;
   const afterQuiet = [].concat(opts.cardAfterQuiet == null ? [] : opts.cardAfterQuiet);
-  const learned = opts.cardAt != null || afterQuiet.length > 0;
   const quietAll = quick ? wins.map((w) => quietGaps(file, w.from, w.len)) : [];
   let quickTried = 0, quickHits = 0;
   const cardHits = []; // every title card found: { t, hit }
   const creditsLooked = new Set(); // parts whose credits were stepped back from (see readFrameNow)
-  // Only make full-window thumbnails lazily when the quick look misses (unless already made ahead).
-  const allStills = opts.stills || (quick ? [] : prepareStills(file, secs, opts.maxParts));
+  // Only make full-window thumbnails lazily when quick look (or learned cardAt) misses, unless already made ahead.
+  const allStills = opts.stills || (quick || opts.cardAt != null ? [] : prepareStills(file, secs, opts.maxParts));
   const stillsFor = (i) => allStills[i] || (allStills[i] = stills(file, wins[i].from, wins[i].len));
   // One still moment, read for part i. likely: one of the few likeliest (or straight after a black moment),
   // which get every version of the picture; the rest only the quick ones. strict: the title must also be
@@ -840,11 +837,11 @@ async function scanFileNow(file, secs, opts, live) {
         return false;
       }
       if (s.replace(/[^A-Za-z]/g, '').length >= 3) read.push(s);
-      if (!hit && opts.isMatch && read.length) {
+      if ((!hit || (likely && !(hit.words > 0))) && opts.isMatch && read.length) {
         const m = opts.isMatch(read, i);
         if (m && (!run.minScore || m.score >= run.minScore)) {
           hit = m;
-          if (isConfirmed(hit)) { confirmed = true; return true; }
+          if (isConfirmed(hit) && (!likely || hit.words > 0)) { confirmed = true; return true; }
         }
       }
       return false;
@@ -869,29 +866,28 @@ async function scanFileNow(file, secs, opts, live) {
     else await tryList(fast, '11', job1);
     job1.off = true;
     // Wave 2 (likely frames only, if Wave 1 didn't confirm):
-    // - If Wave 1 already found a candidate `hit` (waiting for strict confirmation), only check the remaining
-    //   variants of this same 480px frame (never wide/end, matching the single-frame confirmation rule).
-    // - Otherwise, launch extra variants, lettering block (psm 6), 960px wide, and end-of-still ALL IN PARALLEL
-    //   so miss frames saturate every reader and overlap ffmpeg decodes with OCR; stop as soon as any stage hits.
+    // First read this frame's extra variants (saturating all readers cleanly and cancelling the instant a match hits).
+    // Only if that still misses, run lettering block (psm 6), 960px wide, and end-of-still in parallel (skipping
+    // end-of-still when its pixels are practically identical to the middle frame already read).
     if (!confirmed && likely && !(opts.cancelled && opts.cancelled())) {
       const job2 = { off: false };
       const extra = extraVariants(fr);
-      if (hit) {
-        await tryList(extra, '11', job2);
-      } else {
-        const soon = (p) => { p.catch(() => {}); return p; };
-        const blockP = fast.lettering ? soon(readMany([fast.lettering], '6', job2)) : null;
-        const wideP = soon(taking(decodeFrame(file, run.t, 960)).then((wfr) => (wfr && !job2.off ? readMany(fastVariants(wfr), '11', job2) : [])));
-        const endP = run.secs >= 1.5 ? soon(taking(decodeFrame(file, run.start + run.secs - 0.4)).then((efr) => {
-          if (!efr || job2.off) return [];
-          return readMany(fastVariants(efr).concat(extraVariants(efr)), '11', job2);
-        })) : null;
-        await tryList(extra, '11', job2);
-        if (!hit && blockP) await tryResolved(blockP);
-        if (!hit && wideP) await tryResolved(wideP);
-        if (!hit && endP) await tryResolved(endP);
-      }
+      await tryList(extra, '11', job2);
       job2.off = true;
+      if (!confirmed && !(opts.cancelled && opts.cancelled())) {
+        const job3 = { off: false };
+        const soon = (p) => { p.catch(() => {}); return p; };
+        const blockP = fast.lettering ? soon(readMany([fast.lettering], '6', job3)) : null;
+        const wideP = soon(taking(decodeFrame(file, run.t, 960)).then((wfr) => (wfr && !job3.off ? readMany(fastVariants(wfr), '11', job3) : [])));
+        const endP = run.secs >= 1.5 ? soon(taking(decodeFrame(file, run.start + run.secs - 0.4)).then((efr) => {
+          if (!efr || job3.off || frameDiff(fr, efr) < 2.5) return [];
+          return readMany(fastVariants(efr).concat(extraVariants(efr)), '11', job3);
+        })) : null;
+        if (!confirmed && blockP) await tryResolved(blockP);
+        if (!confirmed && wideP) await tryResolved(wideP);
+        if (!confirmed && endP) await tryResolved(endP);
+        job3.off = true;
+      }
     }
     // A cartoon's opening credits come straight after its title card, and a card can be on screen for two seconds over a
     // moving picture: "The Donut of Shame", lightning flashing behind it, is no still moment and has no fade before it,
@@ -931,6 +927,9 @@ async function scanFileNow(file, secs, opts, live) {
     }
     // (Not the readings of a title turned down here: the window judges the readings again, more loosely, and would
     // bring it back.)
+    // In a sweep's Wave 1 (likely=false), a zero-word fuzzy match (e.g. "SKRAB| BLOND" -> "Krabby Land" on the
+    // "Krabby Road" card) is held back so sweep upgrades the frame with extraVariants before committing.
+    if (hit && run.deferWeak && !(hit.words > 0)) { run.weakHit = hit; run.read = read; return null; }
     // (A sweep's frame (see sweep) needs a clearer title: of the many frames it reads, one is likely to look a little like one.)
     if (hit && run.minScore && !(hit.score >= run.minScore)) hit = null;
     run.read = read;
@@ -966,29 +965,28 @@ async function scanFileNow(file, secs, opts, live) {
     return ws.length >= 2 && (ws.some((w) => w.length >= 4 && /[aeiouy]/i.test(w)) || ws.filter((w) => /[aeiouy]/i.test(w)).length >= 2);
   };
   const sweep = async (i, at) => {
-    if (opts.deep && opts.followUp) return null; // automatic Deep Scan follow-up: normal pass already swept here
     if (swept.some((x) => Math.abs(x - at) <= 25)) return null;
     swept.push(at);
     const from = Math.max(1, Math.floor(at - 45)), to = Math.min(Math.floor((secs || 1e9) - 2), Math.ceil(at + 20));
     const ts = [];
     for (let t = from; t <= to; t += 1) ts.push(t);
     ts.sort((a, b) => Math.abs(a - (at - 8)) - Math.abs(b - (at - 8)));
-    // Decode all ~66 frames in one ffmpeg pass (~1 s) instead of 65-195 separate spawns.
+    // Decode the window in one ffmpeg pass (~1 s) instead of 65+ separate spawns.
     const batch = ts.length >= 6 ? await taking(decodeRange(file, from, to - from + 1, 480)) : null;
     const cands = ts.map((t) => ({ t, fr: batch ? batch[t - from] || null : null })).filter((c) => !c.fr || !isDarkFrame(c.fr));
     // Read 3 frames at a time in parallel (12 fast OCRs saturating all readers), judging in nearest-first order.
     for (let q = 0; q < cands.length; q += 3) {
       if (opts.cancelled && opts.cancelled()) return null;
       const slice = cands.slice(q, q + 3);
-      const runs3 = slice.map((c) => ({ t: c.t, start: c.t, secs: 0, probe: true, onlyHit: true, minScore: 0.75, frame: c.fr }));
+      const runs3 = slice.map((c) => ({ t: c.t, start: c.t, secs: 0, probe: true, onlyHit: true, minScore: 0.75, deferWeak: true, frame: c.fr }));
       const hits3 = await Promise.all(runs3.map((r) => readFrame(r, i, false, true)));
       for (let k = 0; k < slice.length; k++) {
         if (hits3[k]) return { t: slice[k].t, hit: hits3[k] };
       }
-      // Words on screen, but no title read from them: read that frame again every way (reusing the decoded frame and Wave 1 reads).
+      // Words on screen (or a zero-word fuzzy match), but no confirmed word-matched title yet: read that frame again every way.
       for (let k = 0; k < slice.length; k++) {
         if (opts.cancelled && opts.cancelled()) return null;
-        if ((runs3[k].read || []).some(hasRealWords)) {
+        if (runs3[k].weakHit || (runs3[k].read || []).some(hasRealWords)) {
           const hit = await readFrame({ t: slice[k].t, start: slice[k].t, secs: 0, probe: true, onlyHit: true, minScore: 0.75, frame: slice[k].fr, preRead: runs3[k].read }, i, true, true);
           if (hit) return { t: slice[k].t, hit };
         }
@@ -1028,8 +1026,11 @@ async function scanFileNow(file, secs, opts, live) {
     // and long); then the other moments this show's cards came after a gap, and where the first card was in this
     // show's other videos. A title read at a moment that isn't a still one counts only when two of the frame's
     // versions each name it (a jumble on an ordinary frame once read as "Spa Day"); else the usual search follows.
-    curQuiet = quick ? await quietAll[i] : [];
-    if (quick && (curQuiet.length || seenAt != null)) {
+    // Automatic Deep Scan follow-up on a part where the normal scan already searched and missed: skip repeating the
+    // exact same quickLooks/tryRuns/later/sweep pass and go straight to cached stills + multi-size deep OCR.
+    const skipNormal = !!(opts.deep && opts.followUp && opts.missedParts && opts.missedParts.has(i));
+    curQuiet = !skipNormal && quick ? await quietAll[i] : [];
+    if (!skipNormal && ((quick && curQuiet.length) || seenAt != null)) {
       const near = seenAt != null ? seenAt : wins[i].likely, len = opts.cardQuietLen;
       const gap = curQuiet.filter((q) => q.b - q.a >= 0.4 && q.b < wins[i].from + wins[i].len - 2)
         .map((q) => ({ q, score: -Math.min(q.b - q.a, 2) + Math.abs(q.b - near) / 120 + (len ? Math.abs(q.b - q.a - len) : 0) }))
@@ -1070,7 +1071,7 @@ async function scanFileNow(file, secs, opts, live) {
     // has its card in the first seconds, after the silence there if there is one ("Unfair Science Fair Redux", split off
     // a half-hour, at 6-12 s over a moving shot, while this show's cards were otherwise about a minute in). A few looks,
     // only when the quick look found nothing.
-    if (!found && i === 0 && wins[0].from === 0 && !(opts.cancelled && opts.cancelled())) {
+    if (!skipNormal && !found && i === 0 && wins[0].from === 0 && !(opts.cancelled && opts.cancelled())) {
       // (Not the hush the file itself begins with.)
       const q0 = (curQuiet || []).filter((q) => q.a >= 0.5 && q.b <= 20 && q.b - q.a >= 0.3)[0];
       const offs = afterQuiet.length ? [afterQuiet[0], afterQuiet[0] + 2] : [1.2, 3.5];
@@ -1088,6 +1089,7 @@ async function scanFileNow(file, secs, opts, live) {
       runs = await stillsFor(i);
       curBlacks = runs.blacks || [];
       report(i, 0.2);
+      if (!skipNormal) {
       // Most likely spots first; at most 30 still moments per cartoon. Where this show's first title card was in
       // the videos read before this one comes first of all.
       const tryRuns = rankRuns(runs, seenAt != null ? seenAt : wins[i].likely).slice(0, i ? 45 : 30);
@@ -1110,19 +1112,11 @@ async function scanFileNow(file, secs, opts, live) {
       // (give or take a little), and before anything else: usually the first look finds it.
       const after = opts.cardAfterBlack;
       const probeBlacks = fadeOrder(runs.blacks, seenAt != null ? seenAt : wins[i].likely).slice(0, 2);
-      const offsets = after != null
-        ? [after, after + 0.8, after - 0.8].filter((d) => d >= 0.3).concat(Math.abs(after - 2.4) > 0.7 ? [2.4] : [])
-        : [0.8, 1.6, 2.4, 3.2, 5.2, 7.5];
+      const offsets = after != null ? [after, after + 0.8, after - 0.8].filter((d) => d >= 0.3) : [0.8, 1.6, 2.4, 3.2];
       const probes = [].concat(...probeBlacks.map((b) => offsets.map((d) => ({ t: b.b + d, start: b.b, secs: 0, probe: true, rightAfterBlack: true }))));
       // (The exact moment after the likeliest fade first; the rest after the likeliest still moments.)
       if (after != null && probes.length) tryRuns.unshift(probes.shift());
       if (tryRuns.length > 4) tryRuns.splice(after != null ? 5 : 4, 0, ...probes); else tryRuns.push(...probes);
-      // Moving-shot cards that appear 5-7 s after a fade (Phineas and Ferb) go after the main still moments so they
-      // never crowd out normal still moments within the 20-frame budget.
-      if (after != null && after < 4 && probeBlacks.length) {
-        tryRuns.splice(Math.min(tryRuns.length, 14), 0, { t: probeBlacks[0].b + 5.2, start: probeBlacks[0].b, secs: 0, probe: true, rightAfterBlack: true },
-          { t: probeBlacks[0].b + 7.5, start: probeBlacks[0].b, secs: 0, probe: true, rightAfterBlack: true });
-      }
       // Once this show's cards have been found in its other videos, at most 20 moments: of 57 cards found on
       // Phineas and Ferb and SpongeBob, 56 were among the first 6 read and one was the 18th, while a part whose card
       // can't be read went on through 36-51 (most of the time a folder took). Deep Scan still looks everywhere.
@@ -1146,11 +1140,12 @@ async function scanFileNow(file, secs, opts, live) {
         if (hit) { found = true; foundHit = hit; break; } // found this cartoon's card
         if (likelyNow && !run.unsure && !run.secs) tried.push(run.t);
       }
+      }
     }
     // The second cartoon's card isn't where it usually is: a long first cartoon, or a show segment before it
     // (Patchy the Pirate's), pushes it later. Look further on, at the moments straight after a fade to black.
     // (Only in a half-hour holding two cartoons, and a title found there must be read clearly on its own.)
-    if (!found && i === 1 && wins.length === 2 && !(opts.cancelled && opts.cancelled())) {
+    if (!skipNormal && !found && i === 1 && wins.length === 2 && !(opts.cancelled && opts.cancelled())) {
       const from = wins[i].from + wins[i].len, len = Math.min(360, (secs || 1320) - 40 - from);
       const later = len >= 30 ? await stills(file, from, len).catch(() => null) : null;
       if (later) {
@@ -1166,7 +1161,7 @@ async function scanFileNow(file, secs, opts, live) {
       }
     }
     // Still no card in a later cartoon: read around where the one before it should end (see sweep).
-    if (!found && i > 0 && !(opts.cancelled && opts.cancelled())) {
+    if (!skipNormal && !found && i > 0 && !(opts.cancelled && opts.cancelled())) {
       const at = nextCardAt(wins[i].from + wins[i].len);
       if (at != null && at > wins[i].from - 200 && at < wins[i].from + wins[i].len + 200) {
         const got = await sweep(i, at);
@@ -1186,16 +1181,19 @@ async function scanFileNow(file, secs, opts, live) {
         // The middle and (cards fade in) near the end of the still moment.
         const times = run.probeTimes || (run.secs >= 1.5 ? [run.start + run.secs - 0.4, run.t] : [run.t]);
         const votes = {}; // title → the readings (one group per size, way of reading and moment) that found it
+        let prevFr = null;
         for (const tt of times) {
           if (opts.cancelled && opts.cancelled()) break deep;
+          // Decode once at 960px and downscale in memory to the other sizes (1 ffmpeg spawn instead of 5).
+          const fr960 = await taking(decodeFrame(file, tt, 960)).catch(() => null);
+          if (!fr960) continue;
+          // If the middle of a still run is pixel-identical to its end that we just read every way, skip duplicating it.
+          if (prevFr && !run.probeTimes && frameDiff(prevFr, fr960) < 2.5) continue;
+          prevFr = fr960;
           n++; frames++;
           if (opts.onProgress) opts.onProgress(Math.min(1, (i + 0.2 + 0.8 * Math.min(1, n / (cands.length * 2))) / wins.length));
           const read = [];
           let hit = null, hitTexts = null;
-          // Decode once at 960px and downscale in memory to the other sizes (1 ffmpeg spawn instead of 5).
-          // Run the two best sizes (480, 400) first; only read 360, 640, 960 if two votes haven't agreed yet.
-          const fr960 = await taking(decodeFrame(file, tt, 960)).catch(() => null);
-          if (!fr960) continue;
           const tryWave = async (sizes) => {
             const job = { off: false };
             const made = sizes.map((width) => {
@@ -1226,11 +1224,11 @@ async function scanFileNow(file, secs, opts, live) {
             job.off = true;
             return hit ? 'hit' : 'miss';
           };
-          const w1 = await tryWave([480, 400]);
-          if (w1 === 'cancel') break deep;
-          if (!hit) {
-            const w2 = await tryWave([360, 640, 960]);
-            if (w2 === 'cancel') break deep;
+          // Try 480px first (both PSMs can already agree in 2 votes); then 400px; only read 360/640/960 if words were seen.
+          if (await tryWave([480]) === 'cancel') break deep;
+          if (!hit && await tryWave([400]) === 'cancel') break deep;
+          if (!hit && /[A-Za-z]{3}/.test(read.join(' '))) {
+            if (await tryWave([360, 640, 960]) === 'cancel') break deep;
           }
           // Only the readings that made the match are kept (see above).
           if (hit) texts.push({ part: i, t: Math.round(tt * 10) / 10, start: Math.round(run.start * 10) / 10, secs: run.secs, texts: hitTexts, deep: true });
@@ -1270,7 +1268,8 @@ async function scanFileNow(file, secs, opts, live) {
   // looked for (and Shelf's guess of where it was, 11:46, sat on top of Boat Smarts'). Its card is looked for where the
   // cartoon before it should end: straight after the black moments there, read clearly on its own.
   // opts.minutesOf(hit): how long the list says that episode is (null: not known).
-  if (opts.minutesOf && !(opts.cancelled && opts.cancelled())) {
+  // (Automatic Deep Scan follow-up skips minutesOf: the normal scan already searched for extra cartoons.)
+  if (opts.minutesOf && !(opts.deep && opts.followUp && opts.missedParts && opts.missedParts.size) && !(opts.cancelled && opts.cancelled())) {
     const d = secs || 0, hits = cardHits.slice().sort((a, b) => a.t - b.t);
     let extra = 0;
     for (let j = 0; j < hits.length && extra < 2 && !(opts.cancelled && opts.cancelled()); j++) {
@@ -1278,11 +1277,13 @@ async function scanFileNow(file, secs, opts, live) {
       if (!(m > 0)) continue;
       const len = runSecs(m), next = hits[j + 1] ? hits[j + 1].t : d - 40;
       if (!(next - hits[j].t >= len + 150)) continue;
+      const ends = hits[j].t + len;
+      if (swept.some((x) => Math.abs(x - ends) <= 25)) continue;
       const from = hits[j].t + len * 0.75, to = Math.min(next - 30, hits[j].t + len * 1.3 + 60);
       if (to - from < 20) continue;
       const later = await stills(file, from, to - from).catch(() => null);
       if (!later) continue;
-      const i = parts + extra, ends = hits[j].t + len;
+      const i = parts + extra;
       runs = later; curBlacks = later.blacks || []; curQuiet = [];
       const cands = rankRuns(later, ends).filter((r) => r.rightAfterBlack).slice(0, 6);
       fadeOrder(later.blacks, ends).slice(0, 3).forEach((b) => [0.9, 2].forEach((dt) => cands.push({ t: b.b + dt, start: b.b, secs: 0, probe: true, rightAfterBlack: true })));

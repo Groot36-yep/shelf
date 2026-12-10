@@ -39,8 +39,9 @@ function create(o) {
    * src: a file path or a URL ffmpeg can read (a video on the Plex server, through remoteread.js).
    * from, secs: the stretch to listen to. → { text, lines: [{ t, text }] } (t: seconds into the video).
    */
-  async function listen(src, from, secs) {
+  async function listen(src, from, secs, opts) {
     if (!ready()) throw new Error('Listening isn’t available in this copy of Shelf.');
+    const tUse = (opts && opts.threads) || threads;
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shelf-listen-'));
     try {
       const wav = path.join(dir, 'a.wav'), base = path.join(dir, 'a');
@@ -52,7 +53,7 @@ function create(o) {
       // can't get stuck repeating a line. -nf: no second tries at a hotter temperature when a stretch reads unsurely
       // (music, shouting): those tripled the words decoded for a SpongeBob opening and doubled the time, for the same
       // spoken lines.
-      await run(cli(), ['-m', model(), '-f', wav, '-t', String(threads), '-l', 'en', '-bs', '1', '-bo', '1', '-mc', '0', '-nf', '-np', '-oj', '-of', base], Math.max(60000, secs * 2000));
+      await run(cli(), ['-m', model(), '-f', wav, '-t', String(tUse), '-l', 'en', '-bs', '1', '-bo', '1', '-mc', '0', '-nf', '-np', '-oj', '-of', base], Math.max(60000, secs * 2000));
       const j = JSON.parse(fs.readFileSync(base + '.json', 'utf8'));
       const lines = (j.transcription || []).map((x) => ({
         t: Math.round((from + ((x.offsets && x.offsets.from) || 0) / 1000) * 10) / 10,
