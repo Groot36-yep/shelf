@@ -9,6 +9,15 @@ Where things stand, and what's left to do. Newest first.
   SpongeBob flagged), but made-up test pictures still fool it (big crisp cells read as blocks and overlays). To do:
   make those checks hold up on any picture, then the window test.
 
+## Done (2.16.0)
+- **Make videos smaller while you rename them**: Rename Now has a new switch, "Make N videos smaller" (off until you
+  turn it on), with your choice of quality (Looks the same, Very close, Smallest), format (HEVC, H.264, or AV1 on
+  cards that can make it), size (as it is, or 2160p down to 360p; never bigger) and file type (MKV or MP4). Each video
+  is measured first, made on your graphics card, checked, and kept only if it came out smaller; if not, it's renamed
+  as it is. A loud start is turned down and sound tracks changed first. Copy keeps your originals; Move sends them to
+  the Recycle Bin; Undo removes the new copies. The button shows how far along it is ("Making 2 of 5 smaller: 40%…").
+- **Fixed**: switching between Move and Copy in Rename Now now updates what it says will happen to your originals.
+
 ## Done (2.15.5)
 - **Convert Videos quality preview is ~10× faster** (about 12 s on a 24-minute 1080p video instead of 2 minutes; 6–8 s on 576p/720p), while picking the same quality settings and keeping the side-by-side comparison picture.
   - Probes three settings spanning the useful range in one parallel pass on the graphics card and fits a smooth monotone curve (adding a bracket probe automatically when a video falls outside the span), joining the five samples into one frame-locked stream per probe so the card and quality scorer start up once instead of five times.

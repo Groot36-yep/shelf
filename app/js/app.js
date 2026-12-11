@@ -34,7 +34,7 @@
     // Lossless songs made smaller in Rename Now (off until you switch it on there), and into what.
     // Sound tracks: your language, and what Rename Now does when a video has others too (first | only | leave).
     audioLang: load('audioLang', 'eng'), audioRule: load('audioRule', 'first'), soundOn: load('soundOn', true),
-    quietStarts: load('quietStarts', true), musicShrink: load('musicShrink', false), musicShrinkFormat: load('musicShrinkFormat', 'vorbis'),
+    quietStarts: load('quietStarts', true), musicShrink: load('musicShrink', false), videoSmaller: load('videoSmaller', false), smallerLevel: load('smallerLevel', 'close'), smallerCodec: load('smallerCodec', 'hevc'), smallerHeight: load('smallerHeight', 0), smallerContainer: load('smallerContainer', ''), musicShrinkFormat: load('musicShrinkFormat', 'vorbis'),
     autoSplit: load('autoSplit', true), // split files whose cartoons' title cards were all read clearly, by itself
     splitEvery: load('splitEvery', false), // ...and files of neighbouring episodes too (one file per episode)
     autoDeep: load('autoDeep', true),   // after Read Title Cards, deep scan the videos it didn't recognise
@@ -1792,6 +1792,20 @@
       $('renameShrinkLabel').textContent = 'Make ' + sh.count + ' lossless song' + (sh.count === 1 ? '' : 's') + ' smaller (' + fmt + ')';
       $('renameShrinkHelp').textContent = 'About ' + fmtSize(sh.before) + ' → ' + fmtSize(sh.after) + '. Sounds the same. ' + (settings.mode === 'move' ? 'The originals go to the Recycle Bin.' : 'Your originals stay as they are.');
     }
+    // Videos: offer to make them smaller, with the choices (quality, format, size, file type) under the switch.
+    var vs = r.filter(canShrinkVideo);
+    $('renameSmallerRow').hidden = !vs.length || settings.mode === 'link';
+    $('renameSmallerOpts').hidden = $('renameSmallerRow').hidden || !settings.videoSmaller;
+    if (vs.length) {
+      $('renameSmaller').checked = !!settings.videoSmaller;
+      $('smQuality').value = settings.smallerLevel; $('smCodec').value = settings.smallerCodec;
+      $('smHeight').value = String(settings.smallerHeight); $('smContainer').value = settings.smallerContainer;
+      var bytes = vs.reduce(function (t, i) { return t + (i.size || 0); }, 0);
+      $('renameSmallerLabel').textContent = 'Make ' + vs.length + ' video' + (vs.length === 1 ? '' : 's') + ' smaller';
+      $('renameSmallerHelp').textContent = (bytes ? fmtSize(bytes) + ' now. ' : '') + 'Re-made at the quality you pick (measured on moments of each video first), checked, and kept only if it comes out smaller. ' +
+        (settings.mode === 'move' ? 'The originals go to the Recycle Bin.' : 'Your originals stay as they are.');
+      smallerNote();
+    }
     native.getLibrary().then(function (lib) { $('libPath').textContent = lib || (local ? 'Not chosen yet' : 'Not needed for files on your server'); $('libPath').classList.toggle('is-empty', !lib); $('openLib').hidden = !lib; $('renameNow').disabled = !r.length || (!lib && local > 0); });
     canUndoAny().then(function (yes) { $('undoNow').hidden = !yes; });
     $('renameNow').textContent = 'Rename ' + r.length + ' Now';
@@ -1800,6 +1814,42 @@
       $('renameSendHelp').textContent = window.ShelfSend.ready() ? 'Straight to your server, checked, in the right folders' : 'Finish setting up your Plex server first (pick its folders)';
       $('renameSend').disabled = !window.ShelfSend.ready();
     }
+  }
+
+  // Videos Rename Now can make smaller: on this PC, not split, not hard-linked.
+  function canShrinkVideo(i) { return !!(i.fullPath && !i.remote && i.parsed && i.parsed.isVideo && !splitOf(i)); }
+  function smallerFor(i) {
+    return settings.videoSmaller && settings.mode !== 'link' && canShrinkVideo(i)
+      ? { codec: settings.smallerCodec, level: settings.smallerLevel, height: Number(settings.smallerHeight) || 0, container: settings.smallerContainer } : null;
+  }
+  // What the choices mean on this PC: how long it takes, and AV1 only on cards that can make it.
+  var smEnc = null;
+  function smallerNote() {
+    var paint = function (e) {
+      if (e) smEnc = e;
+      var known = smEnc || {};
+      var av1 = $('smCodec').querySelector('option[value=av1]');
+      av1.disabled = !known.av1; av1.textContent = known.av1 ? 'AV1' : 'AV1 (needs an RTX 40-series card)';
+      if (smEnc && !known.av1 && settings.smallerCodec === 'av1') { settings.smallerCodec = 'hevc'; save('smallerCodec', 'hevc'); $('smCodec').value = 'hevc'; }
+      var gpu = !!known[settings.smallerCodec];
+      var bits = [];
+      if (smEnc) bits.push(gpu ? 'Made on your graphics card' + (known.gpu ? ' (' + known.gpu + ')' : '') + ': about a minute or two per episode.' : 'No graphics card here can make this, so the processor does: slow (about as long as each video plays, or longer).');
+      if (settings.smallerCodec === 'h264') bits.push('H.264 plays everywhere but needs more space than HEVC for the same look.');
+      if (settings.smallerCodec === 'av1') bits.push('AV1 is the smallest, but older TVs and phones make Plex convert it as it plays.');
+      if (Number(settings.smallerHeight)) bits.push('Only videos bigger than ' + settings.smallerHeight + 'p are made smaller in size; the rest keep theirs.');
+      $('smNote').textContent = bits.join(' ');
+    };
+    paint(null);
+    if (!smEnc) native.vcEncoders().then(paint).catch(function () {});
+  }
+  function smallerWords(item, r) {
+    var w = [];
+    if (r.smaller) w.push('Made smaller: ' + fmtSize(r.smaller.before) + ' → ' + fmtSize(r.smaller.after) + ' (' + Math.round((1 - r.smaller.after / r.smaller.before) * 100) + '% less).');
+    else w.push('Not made smaller: it was already about as small as it can be at that quality, so it went in as it was.');
+    if (r.quieted) w.push('Its loud start was turned down ' + Math.abs(r.quieted) + ' dB.');
+    if (r.retracked) w.push(soundWords(item, soundFor(item)) + '.');
+    if (r.trashed) w.push('The original is in the Recycle Bin.');
+    return w.join(' ');
   }
 
   function syncMode() {
@@ -1846,11 +1896,18 @@
         if (i.kind === 'track') { var mx = music.renameExtra(i); if (mx) op.music = mx; } // its new tags and cover
         if (quietFor(i)) op.quiet = quietFor(i); // its loud start turned down
         if (soundFor(i)) op.tracks = soundFor(i); // its sound tracks changed
+        if (smallerFor(i)) { // made smaller: an .mp4 stays .mp4, anything else becomes .mkv
+          op.smaller = smallerFor(i);
+          var ext = op.smaller.container || (/\.mp4$/i.test(i.fullPath) ? 'mp4' : 'mkv');
+          op.file = op.file.replace(/\.[^.]+$/, '.' + ext);
+        }
         return op;
       });
       var btn = $('renameNow');
       btn.disabled = true;
-      var stop = native.onProgress(function (p) { btn.textContent = 'Renaming ' + p.done + ' of ' + p.total + '…'; });
+      var stop = native.onProgress(function (p) {
+        btn.textContent = p.smaller != null ? 'Making ' + (p.done + 1) + ' of ' + p.total + ' smaller: ' + Math.round(p.smaller * 100) + '%…' : 'Renaming ' + p.done + ' of ' + p.total + '…';
+      });
       var sendAfter = !$('renameSendRow').hidden && $('renameSend').checked && window.ShelfSend && window.ShelfSend.ready();
       native.rename(ops, settings.mode).then(function (results) {
         var ok = 0, skipped = 0, failed = 0, newPaths = [];
@@ -1859,7 +1916,7 @@
           if (!item) return;
           if (r.ok && r.to) item.batch = r.batch || null; // which Rename Now this was, for Undo
           if (r.ok && r.split) { ok++; item._justDone = true; item.status = 'done'; item.error = (r.subtitle ? 'Subtitles split into ' + r.pieces.length + ' file' + (r.pieces.length === 1 ? '' : 's') + ' to match the video.' : 'Split into ' + r.pieces.length + ' files.') + (r.quieted ? ' Its loud start was turned down ' + Math.abs(r.quieted) + ' dB.' : '') + ' Your original was kept where it was.'; item.newPath = r.to; item.sendPaths = r.pieces.slice(); item.sendState = ''; newPaths = newPaths.concat(r.pieces); }
-          else if (r.ok && r.to) { ok++; item._justDone = true; item.status = 'done'; item.error = r.note || (r.quieted || r.retracked ? [r.quieted ? 'Its loud start was turned down ' + Math.abs(r.quieted) + ' dB.' : '', r.retracked ? soundWords(item, soundFor(item)) + '.' : '', r.trashed ? 'The original is in the Recycle Bin.' : ''].filter(Boolean).join(' ') : r.converted ? 'Made smaller (' + (r.converted === 'opus' ? 'Opus' : 'Ogg Vorbis') + ').' + (r.trashed ? ' The original is in the Recycle Bin.' : '') : ''); item.trashedOriginal = !!r.trashed; item.origPath = item.fullPath; if (settings.mode === 'move') item.fullPath = r.to; item.newPath = r.to; item.sendPaths = [r.to]; item.sendState = ''; newPaths.push(r.to); }
+          else if (r.ok && r.to) { ok++; item._justDone = true; item.status = 'done'; item.error = r.note || ((r.smaller || r.notSmaller) ? smallerWords(item, r) : r.quieted || r.retracked ? [r.quieted ? 'Its loud start was turned down ' + Math.abs(r.quieted) + ' dB.' : '', r.retracked ? soundWords(item, soundFor(item)) + '.' : '', r.trashed ? 'The original is in the Recycle Bin.' : ''].filter(Boolean).join(' ') : r.converted ? 'Made smaller (' + (r.converted === 'opus' ? 'Opus' : 'Ogg Vorbis') + ').' + (r.trashed ? ' The original is in the Recycle Bin.' : '') : ''); item.trashedOriginal = !!r.trashed; item.origPath = item.fullPath; if (settings.mode === 'move') item.fullPath = r.to; item.newPath = r.to; item.sendPaths = [r.to]; item.sendState = ''; newPaths.push(r.to); }
           else if (r.ok || r.skipped) { skipped++; item.error = r.skipped || ''; }
           else { failed++; item.error = 'Couldn’t rename: ' + r.error; }
         });
@@ -2082,7 +2139,7 @@
   window.addEventListener('resize', function () { closeMenu(); });
   window.addEventListener('blur', function () { closeMenu(); });
   document.querySelectorAll('#modeSeg button').forEach(function (b) {
-    b.addEventListener('click', function () { settings.mode = b.dataset.mode; save('mode', settings.mode); syncMode(); });
+    b.addEventListener('click', function () { settings.mode = b.dataset.mode; save('mode', settings.mode); if ($('renameSheet').open) prepareRename(); else syncMode(); });
   });
   on('searchForm', 'submit', function (e) {
     e.preventDefault();
@@ -2164,6 +2221,14 @@
   on('optSplitEvery', 'change', function (e) { settings.splitEvery = e.target.checked; save('splitEvery', settings.splitEvery); });
   on('optAudioLang', 'change', function (e) { settings.audioLang = e.target.value; save('audioLang', settings.audioLang); render(); });
   on('optAudioRule', 'change', function (e) { settings.audioRule = e.target.value; save('audioRule', settings.audioRule); render(); });
+  on('renameSmaller', 'change', function (e) { settings.videoSmaller = e.target.checked; save('videoSmaller', settings.videoSmaller); prepareRename(); });
+  [['smQuality', 'smallerLevel', ['same', 'close', 'small'], 'close'], ['smCodec', 'smallerCodec', ['hevc', 'h264', 'av1'], 'hevc'],
+    ['smHeight', 'smallerHeight', ['0', '2160', '1440', '1080', '720', '576', '480', '360'], '0'], ['smContainer', 'smallerContainer', ['', 'mkv', 'mp4'], '']].forEach(function (c) {
+    on(c[0], 'change', function (e) {
+      var v = c[2].indexOf(e.target.value) >= 0 ? e.target.value : c[3];
+      settings[c[1]] = c[1] === 'smallerHeight' ? Number(v) : v; save(c[1], settings[c[1]]); smallerNote();
+    });
+  });
   on('renameSound', 'change', function (e) { settings.soundOn = e.target.checked; save('soundOn', settings.soundOn); prepareRename(); });
   on('optAutoDeep', 'change', function (e) { settings.autoDeep = e.target.checked; save('autoDeep', settings.autoDeep); });
 

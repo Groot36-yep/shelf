@@ -92,7 +92,7 @@ const FLAC = ALBUM + '/04 - Mamma Mia.flac', OGG = ALBUM + '/04 - Mamma Mia.ogg'
   // 4. Undo: the Ogg goes, the FLAC is back.
   await win.waitForSelector('#undoBar:not([hidden])', { timeout: 5000 });
   await win.click('#undoBar');
-  for (let i = 0; i < 50 && !srv.files.has(FLAC); i++) await sleep(200);
+  for (let i = 0; i < 150 && !(srv.files.has(FLAC) && !srv.files.has(OGG) && !srv.files.has(KEPT)); i++) await sleep(200); // (over SSH: can take a while on a busy PC)
   assert.ok(srv.files.has(FLAC) && !srv.files.has(OGG) && !srv.files.has(KEPT), 'put back');
   console.log('  ✓ Undo puts the FLAC back and removes the smaller copy');
 

@@ -277,6 +277,38 @@
         <span><span id="renameShrinkLabel">Make lossless songs smaller</span><br><small class="muted" id="renameShrinkHelp"></small></span>
         <input type="checkbox" class="switch" id="renameShrink">
       </label>
+      <label class="row" id="renameSmallerRow" hidden>
+        <span><span id="renameSmallerLabel">Make videos smaller</span><br><small class="muted" id="renameSmallerHelp"></small></span>
+        <input type="checkbox" class="switch" id="renameSmaller">
+      </label>
+      <div class="smaller-opts" id="renameSmallerOpts" hidden>
+        <label><span>Quality</span><select id="smQuality" class="text">
+          <option value="same">Looks the same</option>
+          <option value="close">Very close</option>
+          <option value="small">Smallest</option>
+        </select></label>
+        <label><span>Format</span><select id="smCodec" class="text">
+          <option value="hevc">HEVC (H.265)</option>
+          <option value="h264">H.264</option>
+          <option value="av1">AV1</option>
+        </select></label>
+        <label><span>Size</span><select id="smHeight" class="text">
+          <option value="0">As it is</option>
+          <option value="2160">2160p (4K)</option>
+          <option value="1440">1440p</option>
+          <option value="1080">1080p</option>
+          <option value="720">720p</option>
+          <option value="576">576p</option>
+          <option value="480">480p</option>
+          <option value="360">360p</option>
+        </select></label>
+        <label><span>File type</span><select id="smContainer" class="text">
+          <option value="">MKV (MP4 stays MP4)</option>
+          <option value="mkv">MKV</option>
+          <option value="mp4">MP4</option>
+        </select></label>
+        <small class="muted" id="smNote"></small>
+      </div>
       <label class="row" id="renameSendRow" hidden>
         <span>Then send them to Plex<br><small class="muted" id="renameSendHelp">Straight to your server, checked, in the right folders</small></span>
         <input type="checkbox" class="switch" id="renameSend">
