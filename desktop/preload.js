@@ -169,7 +169,8 @@ contextBridge.exposeInMainWorld('shelfNative', {
   vcPickFolder: () => ipcRenderer.invoke('shelf:vcPickFolder'),
   vcInfo: (file) => ipcRenderer.invoke('shelf:vcInfo', String(file || '')),
   vcEstimate: (file, o) => ipcRenderer.invoke('shelf:vcEstimate', String(file || ''), {
-    codec: String((o && o.codec) || ''), height: Number(o && o.height) || 0, startQ: Number(o && o.startQ) || 0, pictures: !(o && o.pictures === false)
+    codec: String((o && o.codec) || ''), height: Number(o && o.height) || 0, startQ: Number(o && o.startQ) || 0,
+    pictures: !(o && o.pictures === false), level: String((o && o.level) || ''), pace: !(o && o.pace === false)
   }),
   vcConvert: (file, o) => ipcRenderer.invoke('shelf:vcConvert', String(file || ''), {
     codec: String((o && o.codec) || ''), height: Number(o && o.height) || 0, q: Number(o && o.q) || 0, container: o && o.container === 'mp4' ? 'mp4' : 'mkv',
