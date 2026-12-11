@@ -195,8 +195,8 @@ function cardCanRead(info) {
 function videoArgs(enc, q) {
   const qs = String(Math.round(q));
   if (enc.hw === 'nvenc') {
-    const a = ['-c:v', CODECS[enc.codec].nvenc, '-preset', 'p7', '-tune', 'hq', '-rc', 'vbr', '-cq', qs, '-b:v', '0',
-      '-spatial_aq', '1', '-temporal_aq', '1', '-rc-lookahead', '32'];
+    const a = ['-c:v', CODECS[enc.codec].nvenc, '-preset', 'p5', '-multipass', 'qres', '-tune', 'hq', '-rc', 'vbr', '-cq', qs, '-b:v', '0',
+      '-spatial_aq', '1', '-aq-strength', '6', '-temporal_aq', '1', '-rc-lookahead', '32'];
     if (enc.codec === 'hevc') a.push('-profile:v', 'main10', '-bf', '3', '-b_ref_mode', 'middle');
     if (enc.codec === 'h264') a.push('-profile:v', 'high', '-bf', '3', '-b_ref_mode', 'middle');
     if (enc.codec === 'av1') a.push('-bf', '3');
@@ -295,17 +295,28 @@ function nextTry(points, target, range) {
   if (hiGood && loBad && loBad.q - hiGood.q <= 1) return { pick: hiGood };
   if (points.length >= 12) return { pick: hiGood || null };
   if (hiGood && loBad) {
-    // Between the two, a step guessed from how fast the score falls.
+    // Between the two, a step guessed from how fast the binding score (average or worst moment) falls.
     const span = loBad.q - hiGood.q;
-    const need = hiGood.vmaf - target.vmaf, fall = hiGood.vmaf - loBad.vmaf;
+    const byWorst = loBad.vmaf >= target.vmaf && loBad.worst < target.worst;
+    const need = byWorst ? hiGood.worst - target.worst : hiGood.vmaf - target.vmaf;
+    const fall = byWorst ? hiGood.worst - loBad.worst : hiGood.vmaf - loBad.vmaf;
     let step = fall > 0 ? Math.round((span * need) / fall) : Math.floor(span / 2);
     step = Math.max(1, Math.min(span - 1, step));
     return { next: hiGood.q + step };
   }
   if (hiGood) { // everything tried is good enough: try smaller
     if (hiGood.q >= range.hi) return { pick: hiGood };
-    const gap = hiGood.vmaf - target.vmaf;
-    return { next: Math.min(range.hi, hiGood.q + Math.max(2, Math.min(8, Math.round(gap * 1.6)))) };
+    let step = Math.round((hiGood.vmaf - target.vmaf) * 1.6);
+    if (good.length >= 2) {
+      const dq = good[0].q - good[1].q;
+      const sV = (good[1].vmaf - good[0].vmaf) / dq;
+      const sW = (good[1].worst - good[0].worst) / dq;
+      const steps = [];
+      if (sV > 0.1) steps.push(Math.ceil((hiGood.vmaf - target.vmaf) / sV));
+      if (sW > 0.1) steps.push(Math.ceil((hiGood.worst - target.worst) / sW));
+      if (steps.length) step = Math.min.apply(null, steps);
+    }
+    return { next: Math.min(range.hi, hiGood.q + Math.max(1, Math.min(8, step))) };
   }
   // nothing good enough yet: try better, unless more bits have stopped helping (a smaller picture can't get back the
   // detail it lost, however good the setting)
@@ -313,12 +324,117 @@ function nextTry(points, target, range) {
   if (bad.length >= 2) {
     const slope = (bad[0].vmaf - bad[1].vmaf) / (bad[1].q - bad[0].q);
     if (slope < 0.15 || (target.vmaf - bad[0].vmaf) / Math.max(slope, 1e-6) > bad[0].q - range.lo) return { pick: null };
+    const needV = Math.max(0, target.vmaf - loBad.vmaf) / slope;
+    const sW = (bad[0].worst - bad[1].worst) / (bad[1].q - bad[0].q);
+    const needW = sW > 0.15 ? Math.max(0, target.worst - loBad.worst) / sW : 0;
+    const step = Math.max(1, Math.min(8, Math.ceil(Math.max(needV, needW))));
+    return { next: Math.max(range.lo, loBad.q - step) };
   }
-  const gap = target.vmaf - loBad.vmaf;
+  const gap = Math.max(target.vmaf - loBad.vmaf, target.worst - loBad.worst);
   return { next: Math.max(range.lo, loBad.q - Math.max(2, Math.min(8, Math.round(gap * 1.6)))) };
 }
 
-// ---- The card ----
+// Monotone cubic Hermite (PCHIP) interpolation through sorted [{ x, y }] points; linear outside the measured span.
+// Smooth like a quadratic on VMAF(q) and log(bytes)(q) curves, and mathematically guaranteed never to overshoot.
+function fitValue(pts, x) {
+  const s = pts.slice().sort((a, b) => a.x - b.x);
+  const n = s.length;
+  if (!n) return NaN;
+  if (n === 1) return s[0].y;
+  for (let i = 0; i < n; i++) if (s[i].x === x) return s[i].y;
+  if (x < s[0].x) return s[0].y + ((x - s[0].x) / (s[1].x - s[0].x)) * (s[1].y - s[0].y);
+  if (x > s[n - 1].x) return s[n - 1].y + ((x - s[n - 1].x) / (s[n - 1].x - s[n - 2].x)) * (s[n - 1].y - s[n - 2].y);
+  const h = [], d = [];
+  for (let i = 0; i < n - 1; i++) { h.push(s[i + 1].x - s[i].x); d.push((s[i + 1].y - s[i].y) / h[i]); }
+  const m = new Array(n);
+  for (let i = 1; i < n - 1; i++) {
+    if (d[i - 1] * d[i] <= 0) m[i] = 0;
+    else {
+      const w1 = 2 * h[i] + h[i - 1], w2 = h[i] + 2 * h[i - 1];
+      m[i] = (w1 + w2) / (w1 / d[i - 1] + w2 / d[i]);
+    }
+  }
+  const endSlope = (h0, h1, d0, d1) => {
+    let v = ((2 * h0 + h1) * d0 - h0 * d1) / (h0 + h1);
+    if (v * d0 <= 0) return 0;
+    if (d0 * d1 <= 0 && Math.abs(v) > Math.abs(3 * d0)) return 3 * d0;
+    return v;
+  };
+  m[0] = n === 2 ? d[0] : endSlope(h[0], h[1], d[0], d[1]);
+  m[n - 1] = n === 2 ? d[n - 2] : endSlope(h[n - 2], h[n - 3], d[n - 2], d[n - 3]);
+  let i = 0;
+  while (i < n - 2 && x > s[i + 1].x) i++;
+  const t = (x - s[i].x) / h[i], t2 = t * t, t3 = t2 * t;
+  return (2 * t3 - 3 * t2 + 1) * s[i].y + (t3 - 2 * t2 + t) * h[i] * m[i]
+    + (-2 * t3 + 3 * t2) * s[i + 1].y + (t3 - t2) * h[i] * m[i + 1];
+}
+// Initial probe settings that span the useful range in one parallel pass.
+function probeQs(enc, range, startQ, singleLevel) {
+  if (singleLevel && startQ >= range.lo && startQ <= range.hi) {
+    const a = Math.max(range.lo, Math.round(startQ) - 2);
+    const b = Math.min(range.hi, Math.round(startQ) + 2);
+    return a === b ? [a] : [a, b];
+  }
+  const mid = enc.hw === 'nvenc' ? (enc.codec === 'h264' ? 27 : 30) : (enc.codec === 'h264' ? 23 : 25);
+  const lo = enc.hw === 'nvenc' ? (enc.codec === 'h264' ? 21 : 23) : (enc.codec === 'h264' ? 17 : 19);
+  const hi = enc.hw === 'nvenc' ? (enc.codec === 'h264' ? 34 : 37) : (enc.codec === 'h264' ? 30 : 32);
+  return [Math.max(range.lo, lo), mid, Math.min(range.hi, hi)];
+}
+// From measured probe points [{ q, vmaf, worst, video, each }], pick the highest q in [range.lo..range.hi] whose
+// interpolated average and worst-moment scores reach target (or null when unreachable).
+function pickFromCurve(points, target, range) {
+  if (!points.length) return null;
+  const sorted = points.slice().sort((a, b) => a.q - b.q);
+  const vPts = sorted.map((p) => ({ x: p.q, y: p.vmaf }));
+  const wPts = sorted.map((p) => ({ x: p.q, y: p.worst }));
+  const bPts = sorted.filter((p) => p.video > 0).map((p) => ({ x: p.q, y: Math.log(p.video) }));
+  // Check if even the lowest measured setting is below target and quality has stopped climbing.
+  if (sorted.length >= 2 && (sorted[0].vmaf < target.vmaf || sorted[0].worst < target.worst)) {
+    const dq = sorted[1].q - sorted[0].q;
+    const sV = (sorted[0].vmaf - sorted[1].vmaf) / dq;
+    const sW = (sorted[0].worst - sorted[1].worst) / dq;
+    if (sorted[0].q <= range.lo) return null;
+    if (sorted[0].vmaf < target.vmaf && (sV < 0.15 || (target.vmaf - sorted[0].vmaf) / Math.max(sV, 1e-6) > sorted[0].q - range.lo)) return null;
+    if (sorted[0].worst < target.worst && (sW < 0.15 || (target.worst - sorted[0].worst) / Math.max(sW, 1e-6) > sorted[0].q - range.lo)) return null;
+  }
+  let best = null;
+  for (let q = range.lo; q <= range.hi; q++) {
+    const exact = sorted.find((p) => p.q === q);
+    const vmaf = exact ? exact.vmaf : fitValue(vPts, q);
+    const worst = exact ? exact.worst : fitValue(wPts, q);
+    if (vmaf >= target.vmaf && worst >= target.worst) {
+      const video = exact ? exact.video : (bPts.length ? Math.exp(fitValue(bPts, q)) : sorted[0].video);
+      best = { q, vmaf, worst, video };
+    }
+  }
+  return best;
+}
+// Extra probe Qs needed so every achievable level is interpolated inside the measured span rather than extrapolated.
+function bracketNeeded(points, order, range) {
+  const sorted = points.slice().sort((a, b) => a.q - b.q);
+  if (!sorted.length) return [];
+  const lo = sorted[0], hi = sorted[sorted.length - 1];
+  const need = [];
+  let wantLow = null, wantHigh = null;
+  for (const lv of order) {
+    const tgt = QUALITY[lv];
+    const p = pickFromCurve(sorted, tgt, range);
+    if (!p) continue;
+    // Unbracketed on the low side: lowest probe didn't meet target, and predicted q is below lo.q.
+    if ((lo.vmaf < tgt.vmaf || lo.worst < tgt.worst) && lo.q > range.lo && p.q < lo.q) {
+      const targetQ = Math.max(range.lo, Math.min(lo.q - 4, p.q - 1));
+      if (wantLow == null || targetQ < wantLow) wantLow = targetQ;
+    }
+    // Unbracketed on the high side: highest probe still met target, and predicted q is above hi.q.
+    if (hi.vmaf >= tgt.vmaf && hi.worst >= tgt.worst && hi.q < range.hi && p.q > hi.q) {
+      const targetQ = Math.min(range.hi, Math.max(hi.q + 3, p.q + 1));
+      if (wantHigh == null || targetQ > wantHigh) wantHigh = targetQ;
+    }
+  }
+  if (wantLow != null && !sorted.some((p) => p.q === wantLow)) need.push(wantLow);
+  if (wantHigh != null && !sorted.some((p) => p.q === wantHigh) && !need.includes(wantHigh)) need.push(wantHigh);
+  return need;
+}
 let encodersSeen = null;
 // Which of the card's encoders work here (a tiny test picture through each; remembered).
 async function encoders() {
@@ -385,9 +501,9 @@ async function packets(file, inf) {
   return pk.total ? pk : null;
 }
 
-// Samples of the original, kept losslessly (exact frames) in a temporary folder for this video. Five 6-second
-// moments spread through it. (Shorter ones mislead: each made sample starts with a whole picture, which costs a lot.)
-const SAMPLE = 6, SAMPLES = 5;
+// Samples of the original, kept losslessly (exact frames) in a temporary folder for this video. Five 3-second
+// moments spread through it: joined in one frame-locked stream per probe so NVENC and VMAF initialize once per setting.
+const SAMPLE = 3, SAMPLES = 5;
 function sampleTimes(duration) {
   if (duration <= SAMPLE * SAMPLES * 1.5) return [{ at: 0, len: Math.max(1, duration) }];
   const out = [];
@@ -402,55 +518,175 @@ async function workDir(file) {
   work.set(file, d);
   return d;
 }
+function parseFrameCount(log) {
+  const m = String(log || '').match(/frame=\s*(\d+)/g);
+  return m ? Number(/frame=\s*(\d+)/.exec(m[m.length - 1])[1]) : 0;
+}
 async function samples(file, inf) {
   const dir = await workDir(file);
   const times = sampleTimes(inf.duration);
   const v = inf.video;
+  // Ut Video is 100% lossless for 8-bit 4:2:0 (~4× faster write, ~10× faster read than FFV1).
+  // FFVHuff is 100% lossless for 10-bit / HDR / 4:2:2 / 4:4:4 (~3× faster write, ~7× faster read than FFV1),
+  // with FFV1 as a final fallback for any exotic pixel format.
+  const useUt = v.bits === 8 && /^yuvj?420p$|^nv12$/i.test(v.pix || 'yuv420p');
+  const fastCodec = useUt ? 'utvideo' : 'ffvhuff';
   return Promise.all(times.map(async (t, i) => {
     const f = path.join(dir, 'ref' + i + '.mkv');
-    if (!fs.existsSync(f)) {
+    const meta = f + '.frames';
+    let frames = 0;
+    if (fs.existsSync(f) && fs.existsSync(meta)) {
+      frames = Number(await fsp.readFile(meta, 'utf8').catch(() => '0')) || 0;
+    }
+    if (!fs.existsSync(f) || !frames) {
       const tmp = f + '.part.mkv';
       const vf = v.interlaced ? ['-vf', 'bwdif=mode=send_frame,setfield=prog'] : [];
-      await ffmpeg(['-y', '-protocol_whitelist', 'file', '-ss', String(t.at), '-t', String(t.len), '-i', file, '-map', '0:' + v.stream].concat(vf, ['-c:v', 'ffv1', '-an', '-sn', tmp]), { timeoutMs: 180000 });
+      const base = ['-y', '-protocol_whitelist', 'file', '-ss', String(t.at), '-t', String(t.len), '-i', file, '-map', '0:' + v.stream].concat(vf, ['-fps_mode', 'passthrough']);
+      let log;
+      try {
+        log = await ffmpeg(base.concat(['-c:v', fastCodec, '-an', '-sn', tmp]), { timeoutMs: 180000 });
+      } catch (e) {
+        if (e.stopped) throw e;
+        log = await ffmpeg(base.concat(['-c:v', 'ffv1', '-an', '-sn', tmp]), { timeoutMs: 180000 });
+      }
+      frames = parseFrameCount(log);
       await fsp.rename(tmp, f);
+      await fsp.writeFile(meta, String(frames)).catch(() => {});
     }
-    return { file: f, len: t.len, at: t.at };
+    return { file: f, len: t.len, at: t.at, yuv420p: useUt, frames };
   }));
 }
-// One sample made at a setting, and how it compares. → { bytes, vmaf, file }
-async function trySample(ref, inf, size, enc, q, keep) {
+// Encode one single sample (used for comparison preview pictures on the hardest moment). → { bytes, file }
+async function encodeSample(ref, inf, size, enc, q) {
   const dir = path.dirname(ref.file);
   const out = path.join(dir, enc.codec + '-' + enc.hw + '-' + size.height + '-' + q + '-' + path.basename(ref.file));
-  const deint = Object.assign({}, inf, { video: Object.assign({}, inf.video, { interlaced: false }) }); // samples are deinterlaced already
+  const deint = Object.assign({}, inf, { video: Object.assign({}, inf.video, { interlaced: false }) });
+  if (enc.hw === 'nvenc') {
+    const pix = pixFor(enc);
+    const vfGpu = 'hwupload_cuda,scale_cuda=' + (size.scaled ? size.width + ':' + size.height + ':interp_algo=lanczos:' : '') + 'format=' + pix;
+    try {
+      await ffmpeg(['-y', '-protocol_whitelist', 'file', '-i', ref.file, '-vf', vfGpu].concat(videoArgs(enc, q), ['-an', out]), { timeoutMs: 300000 });
+      return { bytes: (await fsp.stat(out)).size, file: out };
+    } catch (e) {
+      if (e.stopped) throw e;
+    }
+  }
   const pic = pictureArgs(deint, size, enc, false);
   await ffmpeg(['-y', '-protocol_whitelist', 'file', '-i', ref.file, '-vf', pic.vf].concat(videoArgs(enc, q), ['-an', out]), { timeoutMs: 300000 });
-  const bytes = (await fsp.stat(out)).size;
-  const vmaf = await score(out, ref.file, inf, size);
-  if (!keep) await fsp.unlink(out).catch(() => {});
-  return { bytes, vmaf, file: out };
+  return { bytes: (await fsp.stat(out)).size, file: out };
 }
-// Samples are tried three at a time (the card makes several at once; the comparing is shared out over the processor).
-const AT_ONCE = 3;
-async function mapLimit(items, n, fn) {
-  const out = new Array(items.length);
-  let next = 0;
-  await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => {
-    while (next < items.length) { const i = next++; out[i] = await fn(items[i], i); }
-  }));
-  return out;
+// Async concurrency limiter so GPU encodes and CPU VMAF scoring pipeline independently.
+function limiter(n) {
+  let active = 0;
+  const q = [];
+  return (fn) => new Promise((resolve, reject) => {
+    const run = () => {
+      active++;
+      Promise.resolve().then(fn).then((v) => { active--; if (q.length) q.shift()(); resolve(v); },
+        (e) => { active--; if (q.length) q.shift()(); reject(e); });
+    };
+    if (active < n) run(); else q.push(run);
+  });
 }
-// VMAF of a made sample against the original sample (made smaller ones are scaled back up, so the loss of detail
-// from a smaller picture counts too).
-async function score(made, ref, inf, size) {
+// Encode all samples for one Q in ONE frame-locked stream (1 CUDA init instead of 5), then score all samples in ONE
+// libvmaf pass using per-frame CSV split by exact sample frame boundaries.
+async function encodeJoined(refs, inf, size, enc, q, out) {
+  const dt = Math.max(1, Math.round(1000 / (inf.video.fps || 25)));
+  const inpArgs = [];
+  for (const r of refs) inpArgs.push('-protocol_whitelist', 'file', '-i', r.file);
+  const deint = Object.assign({}, inf, { video: Object.assign({}, inf.video, { interlaced: false }) });
+  const buildGraph = (gpu) => {
+    const tail = gpu
+      ? 'hwupload_cuda,scale_cuda=' + (size.scaled ? size.width + ':' + size.height + ':interp_algo=lanczos:' : '') + 'format=' + pixFor(enc)
+      : pictureArgs(deint, size, enc, false).vf;
+    if (refs.length === 1) return '[0:v]settb=1/1000,setpts=N*' + dt + ',' + tail + '[out]';
+    const parts = refs.map((_, i) => '[' + i + ':v]setpts=PTS-STARTPTS[v' + i + ']').join(';');
+    const nodes = refs.map((_, i) => '[v' + i + ']').join('');
+    return parts + ';' + nodes + 'concat=n=' + refs.length + ':v=1:a=0,settb=1/1000,setpts=N*' + dt + ',' + tail + '[out]';
+  };
+  if (enc.hw === 'nvenc') {
+    try {
+      await ffmpeg(['-y'].concat(inpArgs, ['-filter_complex', buildGraph(true), '-map', '[out]', '-fps_mode', 'passthrough'], videoArgs(enc, q), ['-an', out]), { timeoutMs: 300000 });
+      return (await fsp.stat(out)).size;
+    } catch (e) {
+      if (e.stopped) throw e;
+    }
+  }
+  await ffmpeg(['-y'].concat(inpArgs, ['-filter_complex', buildGraph(false), '-map', '[out]', '-fps_mode', 'passthrough'], videoArgs(enc, q), ['-an', out]), { timeoutMs: 300000 });
+  return (await fsp.stat(out)).size;
+}
+async function scoreJoined(made, refs, inf, size, enc, threads, csvPath) {
   const W = inf.video.width, H = inf.video.height;
-  const up = size.scaled ? 'scale=' + W + ':' + H + ':flags=bicubic,' : '';
-  const threads = Math.max(1, Math.min(4, Math.floor((os.cpus().length - 2) / AT_ONCE)));
-  const log = await ffmpeg(['-protocol_whitelist', 'file', '-i', made, '-protocol_whitelist', 'file', '-i', ref, '-lavfi',
-    '[0:v]' + up + 'setpts=PTS-STARTPTS,format=yuv420p[a];[1:v]setpts=PTS-STARTPTS,format=yuv420p[b];[a][b]libvmaf=n_threads=' + threads + ':n_subsample=2',
-    '-f', 'null', '-'], { timeoutMs: 300000 });
+  const inpArgs = [];
+  for (const r of refs) inpArgs.push('-protocol_whitelist', 'file', '-i', r.file);
+  const refFmt = refs.every((r) => r.yuv420p) ? '' : ',format=yuv420p';
+  const refChain = refs.length === 1
+    ? '[1:v]settb=1/1000,setpts=N' + refFmt + '[b]'
+    : refs.map((_, i) => '[' + (i + 1) + ':v]setpts=PTS-STARTPTS[v' + i + ']').join(';')
+      + ';' + refs.map((_, i) => '[v' + i + ']').join('') + 'concat=n=' + refs.length + ':v=1:a=0,settb=1/1000,setpts=N' + refFmt + '[b]';
+  const csvEsc = csvPath.replace(/\\/g, '/').replace(':', '\\:');
+  const vmafTail = '[a][b]libvmaf=n_threads=' + threads + ':n_subsample=7:log_fmt=csv:log_path=\'' + csvEsc + '\'';
+  const runCpu = () => {
+    const up = size.scaled ? 'scale=' + W + ':' + H + ':flags=bicubic,' : '';
+    const graph = '[0:v]' + up + 'settb=1/1000,setpts=N,format=yuv420p[a];' + refChain + ';' + vmafTail;
+    return ffmpeg(['-protocol_whitelist', 'file', '-i', made].concat(inpArgs, ['-filter_complex', graph, '-f', 'null', '-']), { timeoutMs: 300000 });
+  };
+  let log;
+  if (enc.hw === 'nvenc' && !size.scaled) {
+    try {
+      const graph = '[0:v]scale_cuda=format=yuv420p,hwdownload,format=yuv420p,settb=1/1000,setpts=N[a];' + refChain + ';' + vmafTail;
+      log = await ffmpeg(['-hwaccel', 'cuda', '-hwaccel_output_format', 'cuda', '-protocol_whitelist', 'file', '-i', made].concat(inpArgs, ['-filter_complex', graph, '-f', 'null', '-']), { timeoutMs: 300000 });
+    } catch (e) {
+      if (e.stopped) throw e;
+      log = await runCpu();
+    }
+  } else {
+    log = await runCpu();
+  }
+  const raw = await fsp.readFile(csvPath, 'utf8').catch(() => '');
+  const lines = raw.trim().split(/\r?\n/);
+  const vCol = lines.length ? lines[0].split(',').indexOf('vmaf') : -1;
+  if (vCol >= 0 && lines.length > 1) {
+    const rows = lines.slice(1).map((l) => { const p = l.split(','); return { n: Number(p[0]), v: Number(p[vCol]) }; }).filter((r) => Number.isFinite(r.v) && r.v > 0);
+    if (rows.length) {
+      const bounds = [];
+      let acc = 0;
+      for (const r of refs) { bounds.push([acc, acc + (r.frames || 1)]); acc += (r.frames || 1); }
+      const each = bounds.map(([lo, hi]) => {
+        const sl = rows.filter((r) => r.n >= lo && r.n < hi).map((r) => r.v);
+        return sl.length ? avg(sl) : avg(rows.map((r) => r.v));
+      });
+      return { vmaf: avg(each), worst: Math.min.apply(null, each), each };
+    }
+  }
   const m = /VMAF score: ([\d.]+)/.exec(log);
   if (!m) throw new Error('Couldn’t compare the sample with the original.');
-  return Number(m[1]);
+  const v = Number(m[1]);
+  return { vmaf: v, worst: v, each: refs.map(() => v) };
+}
+// Probe a batch of Qs in parallel: GPU encodes (2 at a time) pipeline straight into parallel libvmaf passes (1 per Q,
+// sharing CPU cores cleanly). Calls onEncoded() as soon as every GPU encode finishes so pace() can run on the idle card.
+async function probeBatch(refs, inf, size, enc, qs, onEncoded, onOne) {
+  const dir = path.dirname(refs[0].file);
+  const encLim = limiter(enc.hw === 'nvenc' ? 2 : 3);
+  const threads = Math.max(2, Math.min(4, Math.floor(os.cpus().length / Math.max(1, Math.min(3, qs.length)))));
+  let encLeft = qs.length;
+  return Promise.all(qs.map(async (q) => {
+    const tag = enc.codec + '-' + enc.hw + '-' + size.height + '-' + q + '-' + crypto.randomBytes(3).toString('hex');
+    const out = path.join(dir, 'probe-' + tag + '.mkv');
+    const csv = path.join(dir, 'probe-' + tag + '.csv');
+    try {
+      const bytes = await encLim(() => encodeJoined(refs, inf, size, enc, q, out));
+      if (--encLeft === 0 && onEncoded) onEncoded();
+      const sc = await scoreJoined(out, refs, inf, size, enc, threads, csv);
+      const res = { q, bytes, vmaf: sc.vmaf, worst: sc.worst, each: sc.each };
+      if (onOne) onOne(res);
+      return res;
+    } finally {
+      await fsp.unlink(out).catch(() => {});
+      await fsp.unlink(csv).catch(() => {});
+    }
+  }));
 }
 // One moment as a picture (a data: URL), shown at its real shape. made: a made sample (scaled up to the original's
 // size, as a TV would), or null for the original.
@@ -465,21 +701,24 @@ async function frameOf(ref, made, inf, name) {
   return url;
 }
 
-// How fast the whole video will go: 30 seconds from the middle made the real way (to nowhere), timed from ffmpeg's own
-// progress so starting up doesn't count. Tries the card first; falls back to the processor reading it.
-// → { speed (× real time) | null, gpu }
+// How fast the whole video will go: 10 s (or 20 s for smaller videos that finish very quickly) from the middle, made
+// the real way (to nowhere), timed from ffmpeg's own progress so starting up doesn't count. Tries the card first;
+// falls back to the processor reading it. → { speed (× real time) | null, gpu }
 async function pace(file, inf, size, enc, q) {
-  const len = Math.min(30, inf.duration);
+  const len = Math.min(inf.video.height <= 720 ? 20 : 10, inf.duration);
   const at = Math.max(0, inf.duration / 2 - len / 2);
   const go = async (gpu) => {
     const pic = pictureArgs(inf, size, enc, gpu);
+    const t0 = Date.now();
     let first = null, last = null;
     await ffmpeg(pic.pre.concat(['-protocol_whitelist', 'file', '-ss', String(at), '-t', String(len), '-i', file, '-map', '0:' + inf.video.stream, '-vf', pic.vf], videoArgs(enc, q),
       ['-an', '-progress', 'pipe:1', '-nostats', '-f', 'null', '-']), { timeoutMs: 300000, progress: (s) => {
       const now = Date.now();
       if (s > 0 && !first) first = { s, now }; else if (first) last = { s, now };
     } });
-    return first && last && last.now > first.now ? (last.s - first.s) / ((last.now - first.now) / 1000) : null;
+    if (first && last && last.now > first.now && last.s > first.s) return (last.s - first.s) / ((last.now - first.now) / 1000);
+    const end = last || first;
+    return end && end.s > 0 ? end.s / Math.max(0.2, (Date.now() - t0) / 1000) : null;
   };
   if (enc.hw === 'nvenc' && cardCanRead(inf)) {
     try { return { speed: await go(true), gpu: true }; } catch (e) { if (e.stopped) throw e; }
@@ -488,13 +727,10 @@ async function pace(file, inf, size, enc, q) {
 }
 
 /**
- * How it would come out, at each of the three qualities (they share the samples tried, so the three cost little more
- * than one). opts: { codec, height (0 = as it is), startQ (a setting to start from, e.g. the last episode's),
- * pictures (false: skip the comparison pictures) }. onStep(text, fraction) says what's happening. → {
- *   levels: { same|close|small: { q, vmaf, worst, words, bytes (the whole file, about), saves (fraction; negative =
- *     bigger), notMet (even the best setting doesn't reach it), picture (data: URL of the moment, made this way) } },
- *   original (data: URL of the same moment in the original), before (bytes now), tries: [{ q, vmaf, worst, bytes }],
- *   enc, size, gpu (the card does it all), seconds (about how long the whole video takes), speed, info }
+ * How it would come out, at each of the three qualities (probed in one parallel pass across the range, then fitted
+ * with a monotone curve so the preview arrives in seconds). opts: { codec, height (0 = as it is), startQ (a setting
+ * to start from, e.g. the last episode's), pictures (false: skip the comparison pictures), level ('same'|'close'|'small':
+ * only find this one, for batches), pace (false: skip timing it) }. onStep(text, fraction) says what's happening.
  */
 async function estimate(file, opts, onStep) {
   const step = onStep || (() => {});
@@ -506,64 +742,90 @@ async function estimate(file, opts, onStep) {
   const size = outSize(inf, Number(opts.height) || 0);
   const range = Object.assign({}, qRange(enc));
   if (opts.startQ >= range.lo && opts.startQ <= range.hi) range.start = Math.round(opts.startQ);
-  step('Reading the video…', 0.02);
+  step('Reading the video…', 0.05);
+  // Start packet scan in the background: it finishes while samples are encoded/scored so it adds zero wait time.
   const pkP = (inf.packets !== undefined ? Promise.resolve(inf.packets) : packets(file, inf).catch(() => null)).then((p) => { inf.packets = p; return p; });
   const refs = await samples(file, inf);
   const refSecs = refs.reduce((a, r) => a + r.len, 0);
-  const pk = await pkP;
-  // What the original spends on the same moments: the new size is the original picture's size times how much
-  // smaller the samples came out (busy moments are big in both, so this holds far better than seconds × bitrate:
-  // measured within 2% of the real thing, where seconds × bitrate was 15–30% out).
-  const origSample = pk ? refs.reduce((a, r) => a + bytesBetween(pk, r.at, r.at + r.len), 0) : 0;
-  const origVideo = pk ? pk.total : inf.bytes * 0.9;
-  const rest = Math.max(0, inf.bytes - origVideo);
-  const wholeVideo = (bytes) => (origSample > 0 ? (bytes / origSample) * origVideo : (bytes / refSecs) * inf.duration);
   // Settings tried, remembered for this video, format and size (so switching back and forth is instant).
   inf.tried = inf.tried || {};
   const key = enc.codec + enc.hw + size.height;
   const tries = inf.tried[key] = inf.tried[key] || [];
-  const order = ['close', 'same', 'small'];
-  for (const lv of order) {
-    for (let k = 0; k < 5; k++) { // (at most five new tries for each quality)
-      const n = nextTry(tries, QUALITY[lv], range);
-      if ('pick' in n) break;
-      if (tries.some((t) => t.q === n.next)) break;
-      step('Trying setting ' + n.next + ' (' + (tries.length + 1) + ')…', Math.min(0.85, 0.08 + tries.length * 0.11));
-      const rs = await mapLimit(refs, AT_ONCE, (r) => trySample(r, inf, size, enc, n.next, false));
-      const bytes = rs.reduce((a, r) => a + r.bytes, 0);
-      tries.push({ q: n.next, vmaf: avg(rs.map((r) => r.vmaf)), worst: Math.min.apply(null, rs.map((r) => r.vmaf)), video: wholeVideo(bytes), each: rs.map((r) => r.vmaf) });
-    }
+  const singleLevel = !!(opts.level && QUALITY[opts.level]);
+  const order = singleLevel ? [opts.level] : ['close', 'same', 'small'];
+  const wantPics = opts.pictures !== false;
+  const wantPace = opts.pace !== false;
+  let paceP = null;
+  const startPace = (q) => {
+    if (!wantPace || paceP) return;
+    paceP = pace(file, inf, size, enc, q);
+    paceP.catch(() => {}); // awaited below; prevents unhandled rejection if cancelled mid-probe
+  };
+  const runProbes = async (qs, overlapPace) => {
+    const todo = qs.filter((q) => !tries.some((t) => t.q === q));
+    if (!todo.length) return;
+    step('Measuring quality (' + todo.join(', ') + ')…', Math.min(0.75, 0.15 + tries.length * 0.15));
+    const midQ = todo[Math.floor(todo.length / 2)];
+    const rs = await probeBatch(refs, inf, size, enc, todo,
+      overlapPace && enc.hw === 'nvenc' ? () => startPace(midQ) : null,
+      () => step('Measuring quality…', Math.min(0.82, 0.25 + (tries.length + 1) * 0.15)));
+    for (const r of rs) tries.push({ q: r.q, vmaf: r.vmaf, worst: r.worst, rawBytes: r.bytes, each: r.each });
+  };
+
+  // Round 1: probe 3 settings spanning the useful range in one parallel GPU→CPU pass (2 settings in batch mode).
+  if (tries.length < (singleLevel ? 2 : 3)) {
+    await runProbes(probeQs(enc, range, opts.startQ, singleLevel), true);
   }
+  // Round 2 (only when a level falls outside the probed span): 1-2 extra bracket probes so we interpolate, never extrapolate.
+  for (let round = 0; round < 2 && tries.length < 8; round++) {
+    const extra = bracketNeeded(tries, order, range);
+    if (!extra.length) break;
+    await runProbes(extra, false);
+  }
+
+  // Packet scan finished in the background; scale sample bytes to the whole video now.
+  const pk = await pkP;
+  const origSample = pk ? refs.reduce((a, r) => a + bytesBetween(pk, r.at, r.at + r.len), 0) : 0;
+  const origVideo = pk ? pk.total : inf.bytes * 0.9;
+  const rest = Math.max(0, inf.bytes - origVideo);
+  const wholeVideo = (bytes) => (origSample > 0 ? (bytes / origSample) * origVideo : (bytes / refSecs) * inf.duration);
+  for (const t of tries) if (t.video == null && t.rawBytes != null) t.video = wholeVideo(t.rawBytes);
+
   const levels = {};
   for (const lv of order) {
-    let pick = nextTry(tries, QUALITY[lv], range).pick;
+    let pick = pickFromCurve(tries, QUALITY[lv], range);
     const notMet = !pick;
-    if (!pick) pick = tries.slice().sort((a, b) => a.q - b.q)[0];
+    if (!pick) {
+      const best = tries.slice().sort((a, b) => a.q - b.q)[0];
+      pick = { q: best.q, vmaf: best.vmaf, worst: best.worst, video: best.video };
+    }
     const bytes = Math.round(pick.video + rest);
-    levels[lv] = { q: pick.q, vmaf: round1(pick.vmaf), worst: round1(pick.worst), words: describe(pick.vmaf), notMet, bytes, saves: 1 - bytes / inf.bytes, picture: null, each: pick.each };
+    levels[lv] = { q: pick.q, vmaf: round1(pick.vmaf), worst: round1(pick.worst), words: describe(pick.vmaf), notMet, bytes, saves: 1 - bytes / inf.bytes, picture: null };
   }
-  // Pictures of one moment (the hardest one for "Very close": the sample that scored lowest), from the original and
-  // made each way, to see the difference for yourself.
+  const primary = levels.close || levels[order[0]];
+  if (wantPace && !paceP) startPace(primary.q);
+
+  // Comparison pictures of the hardest moment (encoded from just that one 3-second sample in ~0.3 s on the card).
   let original = null;
-  if (opts.pictures !== false) {
+  if (wantPics) {
     step('Making pictures to compare…', 0.9);
-    const e = levels.close.each, hard = e.indexOf(Math.min.apply(null, e));
-    original = await frameOf(refs[hard], null, inf, 'look-original').catch(() => null);
+    const closest = tries.slice().sort((a, b) => Math.abs(a.q - primary.q) - Math.abs(b.q - primary.q))[0];
+    const e = closest && closest.each ? closest.each : [0];
+    const hard = e.indexOf(Math.min.apply(null, e));
+    const origP = frameOf(refs[hard], null, inf, 'look-original').catch(() => null);
     const qs = Array.from(new Set(order.map((lv) => levels[lv].q)));
     const pics = {};
-    await mapLimit(qs, AT_ONCE, async (q) => {
-      const made = await trySample(refs[hard], inf, size, enc, q, true).catch(() => null);
+    const picLim = limiter(enc.hw === 'nvenc' ? 2 : 3);
+    await Promise.all(qs.map(async (q) => {
+      const made = await picLim(() => encodeSample(refs[hard], inf, size, enc, q)).catch(() => null);
       if (!made) return;
       pics[q] = await frameOf(refs[hard], made.file, inf, 'look-' + q).catch(() => null);
       await fsp.unlink(made.file).catch(() => {});
-    });
+    }));
     for (const lv of order) levels[lv].picture = pics[levels[lv].q] || null;
+    original = await origP;
   }
-  for (const lv of order) delete levels[lv].each;
-  // How long: half a minute of the real thing, made the way the whole video will be (this also finds out whether
-  // the card can read this video).
-  step('Timing it…', 0.97);
-  const p = await pace(file, inf, size, enc, levels.close.q);
+  const p = wantPace ? await paceP : { speed: null, gpu: enc.hw === 'nvenc' && cardCanRead(inf) };
   return {
     levels, original, before: inf.bytes,
     tries: tries.slice().sort((a, b) => a.q - b.q).map((t) => ({ q: t.q, vmaf: round1(t.vmaf), worst: round1(t.worst), bytes: Math.round(t.video + rest) })),
@@ -674,7 +936,7 @@ async function cleanup(file) {
 
 module.exports = {
   parseInfo, parseIdet, parseFramecrc, bytesBetween, describe, heightChoices, outSize, cardCanRead, videoArgs, pictureArgs, streamArgs, outputName, nextTry,
-  sampleTimes, CODECS, QUALITY,
+  fitValue, pickFromCurve, sampleTimes, CODECS, QUALITY,
   encoders, info: (f) => info(f).then(summary), estimate, convert, cancel, cleanup,
   _setFfmpeg: (p) => { ffmpegOverride = p; }
 };

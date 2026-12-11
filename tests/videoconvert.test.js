@@ -79,8 +79,9 @@ const LOG_HDR = [
 
   await check('encoder settings: constant quality on the card, 10-bit HEVC, 8-bit H.264; deinterlaced, resized', () => {
     const hevc = V.videoArgs({ codec: 'hevc', hw: 'nvenc' }, 28).join(' ');
-    assert.match(hevc, /-c:v hevc_nvenc .*-rc vbr -cq 28 -b:v 0/);
-    assert.match(hevc, /-profile:v main10/);
+    assert.match(hevc, /-c:v hevc_nvenc .*-preset p5 -multipass qres .*-rc vbr -cq 28 -b:v 0/);
+    assert.match(hevc, /-spatial_aq 1 -aq-strength 6/);
+    assert.match(hevc, /-profile:v main10 -bf 3 -b_ref_mode middle/);
     assert.match(V.videoArgs({ codec: 'h264', hw: 'nvenc' }, 25).join(' '), /h264_nvenc .*-profile:v high/);
     assert.match(V.videoArgs({ codec: 'hevc', hw: 'cpu' }, 24).join(' '), /libx265 .*-crf 24/);
     const pal = V.parseInfo(LOG_PAL);
@@ -148,6 +149,41 @@ const LOG_HDR = [
     while (!('pick' in (n = V.nextTry(pts, V.QUALITY.same, range))) && guard++ < 12) pts.push(flat(n.next));
     assert.strictEqual(n.pick, null);
     assert.ok(pts.length <= 4, 'gave up after ' + pts.length);
+    // Worst-moment bound (average passes, one scene drops below target.worst): still finds the exact boundary.
+    const worstBound = (q) => ({ q, vmaf: 98.5 - (q - 20) * 0.2, worst: 96 - (q - 20) * 0.5 });
+    const wpts = [];
+    let wn, wguard = 0;
+    while (!('pick' in (wn = V.nextTry(wpts, V.QUALITY.close, range))) && wguard++ < 12) wpts.push(worstBound(wn.next));
+    const wbest = [...Array(29).keys()].map((k) => k + 14).filter((q) => worstBound(q).vmaf >= V.QUALITY.close.vmaf && worstBound(q).worst >= V.QUALITY.close.worst).pop();
+    assert.strictEqual(wn.pick && wn.pick.q, wbest, 'worst-moment bound');
+    assert.ok(wpts.length <= 5, 'worst-moment bound took ' + wpts.length + ' tries');
+  });
+
+  await check('monotone curve fit picks the right settings from 3 probes without overshooting', () => {
+    const range = { lo: 14, hi: 42, start: 27 };
+    const pts = [
+      { q: 23, vmaf: 98.6, worst: 97.7, video: 650e6 },
+      { q: 30, vmaf: 96.2, worst: 95.2, video: 330e6 },
+      { q: 37, vmaf: 89.2, worst: 85.3, video: 155e6 }
+    ];
+    // Monotone between probes (never rises as q increases).
+    let prev = Infinity;
+    for (let q = 23; q <= 37; q++) {
+      const v = V.fitValue(pts.map((p) => ({ x: p.q, y: p.vmaf })), q);
+      assert.ok(v <= prev + 1e-9, 'monotone at q=' + q);
+      prev = v;
+    }
+    const same = V.pickFromCurve(pts, V.QUALITY.same, range);
+    const close = V.pickFromCurve(pts, V.QUALITY.close, range);
+    const small = V.pickFromCurve(pts, V.QUALITY.small, range);
+    assert.ok(same && close && small && same.q < close.q && close.q < small.q);
+    assert.ok(same.video > close.video && close.video > small.video);
+    // Flat low curve (downscaled video that cannot reach "Looks the same") returns null.
+    const flat = [
+      { q: 23, vmaf: 91.4, worst: 89.8, video: 300e6 },
+      { q: 30, vmaf: 91.0, worst: 89.5, video: 220e6 }
+    ];
+    assert.strictEqual(V.pickFromCurve(flat, V.QUALITY.same, range), null);
   });
 
   await check('describes a score in plain words', () => {
@@ -185,6 +221,14 @@ const LOG_HDR = [
   await check('a second conversion to the same name gets its own name (never over a file that’s there)', async () => {
     const r = await V.convert(avi, { codec: 'hevc', q: 30, container: 'mp4', mustShrink: false });
     assert.strictEqual(path.basename(r.out), 'Old Show (HEVC) 2.mp4');
+  });
+  await check('batch single-level estimate skips other levels, pictures and timing', async () => {
+    const est = await V.estimate(avi, { codec: 'hevc', height: 0, pictures: false, level: 'close', pace: false });
+    assert.deepStrictEqual(Object.keys(est.levels), ['close']);
+    assert.strictEqual(est.original, null);
+    assert.strictEqual(est.speed, null);
+    assert.strictEqual(est.seconds, null);
+    assert.ok(est.levels.close.q >= 14 && est.levels.close.q <= 42);
   });
   const big = path.join(tmp, 'Tiny.mkv');
   ff(['-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=25:d=8', '-c:v', 'libx264', '-crf', '45', big]);

@@ -1330,7 +1330,9 @@ if (gotLock) app.whenReady().then(() => {
     if (!convertOk(file)) throw new Error('That file isn’t one you added.');
     o = o || {};
     const f = path.resolve(file);
-    return vc().estimate(f, { codec: vcCodec(o.codec), height: Number(o.height) || 0, startQ: Number(o.startQ) || 0, pictures: o.pictures !== false },
+    const level = ['same', 'close', 'small'].includes(o.level) ? o.level : '';
+    return vc().estimate(f, { codec: vcCodec(o.codec), height: Number(o.height) || 0, startQ: Number(o.startQ) || 0,
+      pictures: o.pictures !== false, level, pace: o.pace !== false },
       (text, frac) => vcSend({ kind: 'estimate', file: f, text, frac }));
   });
   // where: 'beside' (a new file next to it), 'folder' (the folder picked), 'replace' (the new file takes the original's

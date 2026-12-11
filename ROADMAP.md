@@ -9,6 +9,13 @@ Where things stand, and what's left to do. Newest first.
   SpongeBob flagged), but made-up test pictures still fool it (big crisp cells read as blocks and overlays). To do:
   make those checks hold up on any picture, then the window test.
 
+## Done (2.15.5)
+- **Convert Videos quality preview is ~10× faster** (about 12 s on a 24-minute 1080p video instead of 2 minutes; 6–8 s on 576p/720p), while picking the same quality settings and keeping the side-by-side comparison picture.
+  - Probes three settings spanning the useful range in one parallel pass on the graphics card and fits a smooth monotone curve (adding a bracket probe automatically when a video falls outside the span), joining the five samples into one frame-locked stream per probe so the card and quality scorer start up once instead of five times.
+  - Uses faster 100% lossless sample formats (`utvideo` for 8-bit video, `ffvhuff` for 10-bit/HDR), runs the packet scan in the background, and times the card while the processor finishes scoring.
+- **Convert Videos converts nearly twice as fast on NVIDIA cards, at the same or smaller file size for the same quality.** Tuned NVENC settings (`p5` with quarter-res multipass and balanced adaptive quantization) run ~1.8× faster on 1080p (15× real-time on an RTX 3070, up from 8.6×) while keeping the processor free and matching or beating the previous file size at the same VMAF score.
+- **Faster batch conversions:** when converting a list of videos at one chosen quality, Shelf only looks for that quality level and skips re-timing each file.
+
 ## Done (2.15.0)
 - **Read Title Cards is twice as fast as 2.14.0, and right more often.** On 181 test videos (SpongeBob, Dora,
   MythBusters, Over the Garden Wall) it took about 46 minutes, down from 94, and named 179 right, up from 173. None

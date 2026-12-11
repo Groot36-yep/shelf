@@ -146,6 +146,7 @@
     var est = st.cache[keyFor(f)];
     if (est) { drawLevels(est); return; }
     if (st.running) { status('Shelf will work out each video’s setting as it converts it.'); return; }
+    if (f.status === 'done') { status(''); return; }
     status('Getting ready…', 0);
     lookTimer = setTimeout(function () { estimate(f); }, 250);
   }
@@ -314,8 +315,7 @@
       try {
         var key = keyFor(f), est = st.cache[key];
         if (!est) {
-          est = await native.vcEstimate(f.file, { codec: st.codec, height: heightFor(f), startQ: lastQ, pictures: false });
-          st.cache[key] = est;
+          est = await native.vcEstimate(f.file, { codec: st.codec, height: heightFor(f), startQ: lastQ, pictures: false, level: st.level, pace: false });
         }
         if (st.stop) break;
         var l = est.levels[st.level];
