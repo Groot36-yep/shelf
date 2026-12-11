@@ -224,7 +224,7 @@ contextBridge.exposeInMainWorld('shelfNative', {
     return () => ipcRenderer.removeListener('shelf:sendProgress', listener);
   },
   onProgress: (fn) => {
-    const listener = (e, p) => fn({ done: Number(p.done) || 0, total: Number(p.total) || 0 });
+    const listener = (e, p) => fn({ done: Number(p.done) || 0, total: Number(p.total) || 0, smaller: typeof p.smaller === 'number' ? p.smaller : null });
     ipcRenderer.on('shelf:progress', listener);
     return () => ipcRenderer.removeListener('shelf:progress', listener);
   }

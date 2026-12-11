@@ -237,7 +237,9 @@ async function run(ops, opts) {
       const wantExt = path.extname(String(op.file));
       // A lossless song made smaller (FLAC → Ogg) is the only file whose type may change.
       const shrink = op.music && convert.FORMATS[op.music.convert] && mode !== 'link' && convert.LOSSLESS_EXT.concat(['m4a']).includes(path.extname(from).slice(1).toLowerCase()) ? op.music.convert : null;
-      const okExt = shrink ? '.' + convert.FORMATS[shrink].ext : path.extname(from).toLowerCase();
+      // A video made smaller (op.smaller): .mkv or .mp4 as picked (by default an .mp4 stays .mp4, anything else is .mkv).
+      const smaller = !shrink && op.smaller && mode !== 'link' && opts.makeSmaller && VIDEO_EXT.includes(path.extname(from).slice(1).toLowerCase()) ? checkSmaller(op.smaller) : null;
+      const okExt = shrink ? '.' + convert.FORMATS[shrink].ext : smaller ? smallerExt(from, smaller) : path.extname(from).toLowerCase();
       if (!/^\.[A-Za-z0-9]{2,6}$/.test(wantExt) || wantExt.toLowerCase() !== okExt) throw new Error('File type would change');
       const fileName = safeName(String(op.file).slice(0, -wantExt.length)) + wantExt;
       const to = path.join(dir, fileName);
@@ -261,6 +263,13 @@ async function run(ops, opts) {
       }
       if (op.music && op.music.tags && mode !== 'link' && AUDIO_EXT.includes(path.extname(from).slice(1).toLowerCase())) {
         await runTagged(op, from, to, dir, caseOnly, mode, opts, res, journal);
+        if (opts.onProgress) opts.onProgress({ done: ++doneCount, total: ops.length });
+        return;
+      }
+      // A video made smaller (with its loud start turned down and sound tracks changed first, if asked).
+      if (smaller && !caseOnly) {
+        const onFrac = (f) => { if (opts.onProgress) opts.onProgress({ done: doneCount, total: ops.length, smaller: Math.max(0, Math.min(1, f)) }); };
+        await runSmaller(op, from, to, dir, smaller, mode, opts, res, journal, onFrac);
         if (opts.onProgress) opts.onProgress({ done: ++doneCount, total: ops.length });
         return;
       }
@@ -415,6 +424,74 @@ async function runQuiet(op, from, to, mode, opts, res, journal) {
   journal.done.push(rec);
   if (opts.journalPath) await writeJournal(opts.journalPath, journal);
   res.ok = true; res.to = to; res.quieted = cut ? cut.gain : null; res.retracked = !!tracks; res.trashed = !!rec.trashed;
+}
+
+/**
+ * A video made smaller (op.smaller: { codec, level, height, container }): opts.makeSmaller(src, to, smaller, onFrac) re-encodes it
+ * (videoconvert.js: the setting for that quality level is found on samples first) and checks the copy. If its loud
+ * start is turned down or its sound tracks change too, that copy is made first (next to where it goes) and made
+ * smaller in turn. Copy: your original stays. Move: your original goes to the Recycle Bin, only now. Undo removes
+ * the smaller copy (as for a song made smaller). If it wouldn't come out smaller, the file is renamed as it is.
+ */
+function checkSmaller(o) {
+  if (!o || typeof o !== 'object') throw new Error('Bad smaller');
+  const codec = ['hevc', 'h264', 'av1'].includes(o.codec) ? o.codec : 'hevc';
+  const level = ['same', 'close', 'small'].includes(o.level) ? o.level : 'close';
+  const height = [2160, 1440, 1080, 720, 576, 480, 360].includes(Number(o.height)) ? Number(o.height) : 0; // 0: as it is
+  const container = ['mkv', 'mp4'].includes(o.container) ? o.container : ''; // '': an .mp4 stays .mp4, else .mkv
+  return { codec, level, height, container };
+}
+function smallerExt(from, o) { return o && o.container ? '.' + o.container : path.extname(from).toLowerCase() === '.mp4' ? '.mp4' : '.mkv'; }
+async function runSmaller(op, from, to, dir, smaller, mode, opts, res, journal, onFrac) {
+  const srcExt = path.extname(from);
+  const sound = (op.quiet || op.tracks) && (op.quiet ? opts.quieten : opts.retrack);
+  let src = from, soundCopy = null, made = null;
+  try {
+    if (sound) {
+      soundCopy = path.join(dir, '.shelf-sound-' + require('crypto').randomBytes(4).toString('hex') + srcExt);
+      const cut = op.quiet ? checkQuiet(op.quiet) : null;
+      const tracks = op.tracks || null;
+      if (tracks && (typeof tracks !== 'object' || !Array.isArray(tracks.keep))) throw new Error('Bad sound tracks');
+      if (cut) await opts.quieten(from, soundCopy, cut, tracks); else await opts.retrack(from, soundCopy, tracks);
+      src = soundCopy;
+      res.quieted = cut ? cut.gain : null; res.retracked = !!tracks;
+    }
+    try {
+      made = await opts.makeSmaller(src, to, smaller, onFrac);
+    } catch (e) {
+      if (!/\[BIGGER\]/.test(e.message || '')) throw e;
+      made = null; // already about as small as it gets at that quality: renamed as it is
+    }
+    if (made) {
+      const rec = { from, to: made.out || to, converted: 'video', size: (await fsp.stat(made.out || to)).size };
+      if (mode === 'move') {
+        if (opts.trash) { await opts.trash(from); rec.trashed = true; }
+        else rec.keptOriginal = true;
+      }
+      journal.done.push(rec);
+      if (opts.journalPath) await writeJournal(opts.journalPath, journal);
+      res.ok = true; res.to = rec.to; res.trashed = !!rec.trashed;
+      res.smaller = { before: made.before, after: made.bytes };
+      return;
+    }
+    // Not smaller: the file goes in as it is (with its original type; the sound copy if one was made).
+    const plain = to.slice(0, to.length - path.extname(to).length) + srcExt;
+    if (path.resolve(plain) !== path.resolve(to) && await exists(plain)) { res.skipped = 'A file with this name already exists'; return; }
+    if (soundCopy) {
+      await fsp.rename(soundCopy, plain); soundCopy = null;
+      const rec = { from, to: plain, converted: 'quiet', size: (await fsp.stat(plain)).size };
+      if (mode === 'move') { if (opts.trash) { await opts.trash(from); rec.trashed = true; } else rec.keptOriginal = true; }
+      journal.done.push(rec);
+      res.trashed = !!rec.trashed;
+    } else {
+      if (mode === 'move') await moveNoOverwrite(from, plain); else await copyNoOverwrite(from, plain);
+      journal.done.push({ from, to: plain });
+    }
+    if (opts.journalPath) await writeJournal(opts.journalPath, journal);
+    res.ok = true; res.to = plain; res.notSmaller = true;
+  } finally {
+    if (soundCopy) await fsp.unlink(soundCopy).catch(() => {});
+  }
 }
 
 /**

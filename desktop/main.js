@@ -576,6 +576,17 @@ if (gotLock) app.whenReady().then(() => {
       quieten: (from, to, cut, tracks) => require('./loudstart').apply(from, to, cut, soundPlan(tracks)),
       // Its sound tracks: which to keep, which plays first, one added from another file (see audiotracks.js).
       retrack: (from, to, tracks) => require('./audiotracks').apply(from, to, soundPlan(tracks)),
+      // A video made smaller (Convert Videos' way: the setting for that quality is found on samples of it first,
+      // then it's made on the graphics card when there is one, checked, and kept only if it came out smaller).
+      makeSmaller: async (from, to, o, onFrac) => {
+        const V = require('./videoconvert');
+        try {
+          onFrac(0);
+          const est = await V.estimate(from, { codec: o.codec, height: o.height, pictures: false, level: o.level, pace: false });
+          const lv = est.levels[o.level];
+          return await V.convert(from, { codec: o.codec, height: o.height, q: lv.q, container: path.extname(to).toLowerCase() === '.mp4' ? 'mp4' : 'mkv', out: to, mustShrink: true }, (f) => onFrac(f));
+        } finally { await V.cleanup(from).catch(() => {}); }
+      },
       // Songs' covers come from the Cover Art Archive, through Shelf (never from the window).
       coverFor: (ref, size) => mb().cover(ref.release, ref.group, size),
       // An original made smaller (Move): to the Recycle Bin, where it can be put back from.
