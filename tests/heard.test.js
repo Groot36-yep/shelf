@@ -68,4 +68,19 @@ ok('a show-wide common word still counts when spoken right next to another word 
   assert.strictEqual(P.matchHeard(onlyTest, mb, { seasons: [1, 2], ignore: { test: 1, myth: 1, mythbuster: 1, legend: 1, adam: 1 } }), null);
 });
 
+ok('1-edit fuzzy match catches speech-to-text typos on rare proper nouns without inflating 1-word everyday titles', () => {
+  const show = [
+    { season: 1, number: 1, name: 'The Specter Deflector', about: 'Danny discovers a belt that protects against ghosts like Skulker and Technus.' },
+    { season: 1, number: 2, name: 'Treats!', about: 'A pet gets hooked on a new snack treat.' },
+    ...Array.from({ length: 18 }, (_, i) => ({ season: 1, number: i + 3, name: 'Filler Episode ' + (i + 3), about: 'Unrelated filler story number ' + (i + 3) + ' with ordinary words.' }))
+  ];
+  // Whisper/caption 1-edit typo ("skulkir" -> "skulker", "technas" -> "technus") still identifies the rare-word episode.
+  const m = P.matchHeard(heard('Watch out Danny, Skulkir and Technas are teaming up with the deflector belt today in the lab!'), show);
+  assert.strictEqual(m && m.entry.name, 'The Specter Deflector');
+  // Repeating a single everyday word ("treat") must NOT trigger TF boost into a false match for 1-word title "Treats!".
+  const everyday = heard('Gary I brought you a delicious treat. Here is another treat for you, what a nice treat, good boy.');
+  const m2 = P.matchHeard(everyday, show);
+  assert.strictEqual(m2, null, '1-word everyday title must not match solely on repeated single word');
+});
+
 console.log(passed + ' passed, 0 failed');

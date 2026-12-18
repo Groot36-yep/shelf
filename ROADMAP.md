@@ -9,6 +9,25 @@ Where things stand, and what's left to do. Newest first.
   SpongeBob flagged), but made-up test pictures still fool it (big crisp cells read as blocks and overlays). To do:
   make those checks hold up on any picture, then the window test.
 
+## Done (2.17.0)
+- **Read Title Cards is right more often, and about a fifth quicker.** On 181 test videos (SpongeBob, Dora,
+  MythBusters, Over the Garden Wall) it names all 181 right, up from 179, and needs to ask you about 10, down from 17.
+  None is named wrong without asking. It took 37 minutes, down from 46.
+  - Cards it used to miss are read: lettering that bounces or tilts, is bent round a circle, or is nearly as dark as
+    the picture behind it (red on dark green, yellow on blue); cards after a long opening; very short titles ("13", "Ugh").
+  - One word on screen no longer counts as two words of a title ("Gary" passing for "Wary Gary").
+- **Uses what's already in the file first**: chapter marks say where an episode starts, and when a card can't be read,
+  the file's own subtitles say what's spoken, in a moment, before Shelf listens to the sound.
+- **Listening is quicker**: the same speech model, stored in a form that's faster to run. Shows Shelf knows by
+  listening take about 8% less time (Dora, MythBusters), with the same answers. The download is about 20 MB bigger.
+- **A long special cut into two files is put back together.** Only one half of "Truth or Square" has the title card;
+  Shelf now spots the other half next to it, asks you once ("Yes, It Is"), and names them "- pt1" and "- pt2", which
+  Plex plays as one episode. The two halves are no longer listed as duplicates of each other.
+- **Splits land in better places**: a cut goes to a black, silent moment first, then black, then a long silence. A
+  cartoon known only by its dialogue isn't cut where its words were heard: Shelf looks for where it really starts.
+- **Says so when it finds nothing**: a video with no readable card and no dialogue it knows is marked "No card found",
+  instead of looking like the others, and the count is given at the end.
+
 ## Done (2.16.0)
 - **Make videos smaller while you rename them**: Rename Now has a new switch, "Make N videos smaller" (off until you
   turn it on), with your choice of quality (Looks the same, Very close, Smallest), format (HEVC, H.264, or AV1 on

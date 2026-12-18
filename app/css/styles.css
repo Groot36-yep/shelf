@@ -292,6 +292,8 @@ kbd { font-family: var(--ui); }
 .known.done { color: var(--green-text); font-weight: 600; }
 .known.attn { color: var(--orange-text); font-weight: 650; }
 .known.attn i { background: var(--orange); opacity: 1; box-shadow: 0 0 0 3px color-mix(in srgb, var(--orange) 18%, transparent); }
+.known.missed { color: var(--orange-text); font-weight: 550; }
+.known.missed i { background: transparent; border: 1.5px solid var(--orange); opacity: 1; }
 .known.err { color: var(--red-text); font-weight: 600; }
 .known.err i { background: var(--red-text); opacity: 1; }
 .known.wait i { display: none; }
@@ -716,6 +718,8 @@ body.has-reader .row-item { scroll-margin-bottom: 150px; }
   animation: chip-in 0.55s cubic-bezier(0.2, 1.6, 0.4, 1) both;
 }
 .reader-chip b { color: var(--green-text); }
+.reader-chip.is-miss { background: color-mix(in srgb, var(--orange) 14%, transparent); color: var(--orange-text); }
+.reader-chip.is-miss b { color: var(--orange-text); }
 @keyframes chip-in { from { opacity: 0; transform: scale(0.4) translateY(6px); } }
 .reader-track { height: 4px; border-radius: 2px; background: var(--fill-strong); overflow: hidden; margin-top: 4px; }
 .reader-track i {

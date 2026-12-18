@@ -163,12 +163,20 @@ function gapBefore(gaps, t) {
 
 // Order still moments by how likely each is to be a title card: right after a black moment is
 // best (a new cartoon starting), then closeness to where a card usually is, longer holds first.
-function rankRuns(runs, likely) {
+function rankRuns(runs, likely, chapters) {
   const blacks = runs.blacks || [];
-  const afterBlack = (r) => blacks.some((b) => r.start >= b.b - 0.6 && r.start - b.b <= 25);
-  // Straight out of a black moment (within 1.5 s): where a title card almost always is.
-  return runs.map((r) => { r.rightAfterBlack = blacks.some((b) => r.start >= b.b - 0.6 && r.start - b.b <= 1.5); return r; })
-    .map((r) => ({ r, score: Math.abs(r.t - likely) / 30 - (afterBlack(r) ? 3 : 0) - (r.rightAfterBlack ? 4 : 0) - Math.min(r.secs, 4) / 4 }))
+  // Ignore a brief black lead-in at the very start of the file (0..3 s) when marking "right after a black fade",
+  // so encoded files with a 1 s fade-in don't steal top slots from the real title card.
+  const realBlacks = blacks.filter((b) => !(b.a === 0 && b.b < 3));
+  const realChaps = (chapters || []).filter((c) => c.start >= 5);
+  const afterBlack = (r) => realBlacks.some((b) => r.start >= b.b - 0.6 && r.start - b.b <= 25);
+  // Straight out of a black moment (within 1.5 s) or right after a DVD/BluRay chapter start: where a title card almost always sits.
+  return runs.map((r) => {
+    r.rightAfterBlack = realBlacks.some((b) => r.start >= b.b - 0.6 && r.start - b.b <= 1.5) ||
+      realChaps.some((c) => r.start >= c.start - 0.5 && r.start - c.start <= 3.5);
+    return r;
+  })
+    .map((r) => ({ r, score: Math.abs(r.t - likely) / 30 - (afterBlack(r) ? 3 : 0) - (r.rightAfterBlack ? 4 : 0) - Math.min(r.secs, 4) * 0.5 }))
     .sort((x, y) => x.score - y.score).map((x) => x.r);
 }
 
@@ -356,6 +364,97 @@ function letterBlobsEq(src, val, W, h) {
   return { data: out, share: keptArea / n, kept, rowed };
 }
 function letterBlobs(mask, W, h) { return letterBlobsEq(mask, 0, W, h); }
+// Bouncing, scattered lettering set again in tidy rows: each letter of a black-on-white mask (a blob about as tall as
+// the others), its row's letters side by side a little apart, all standing on one line. The text reader reads lines;
+// "SHELL SHOCKED", each letter tilted, raised or lowered on its own and spaced wide, came out "H&L Y SnoCxED" and,
+// set again, "SHELL SWOCKED". null when the mask has no row of at least three letter-sized blobs.
+function retyped(mask, W, h, strict) {
+  const n = W * h;
+  let ink = 0;
+  if (lbSeen.length < n) { lbSeen = new Uint8Array(n); lbStack = new Int32Array(n); lbPx = new Int32Array(n); }
+  const seen = lbSeen, stack = lbStack, px = lbPx;
+  seen.fill(0, 0, n);
+  const hMin = h * 0.04, hMax = h * 0.45, wMax = W * 0.3;
+  let comps = [];
+  for (let s = 0; s < n; s++) {
+    if (mask[s] !== 0 || seen[s]) continue;
+    let top = 0, area = 0, x0 = W, x1 = 0, y0 = h, y1 = 0;
+    stack[top++] = s; seen[s] = 1;
+    while (top) {
+      const k = stack[--top], y = (k / W) | 0, x = k - y * W;
+      px[area++] = k; ink++;
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      // (8 neighbours: a K's or an X's strokes meet only at a corner.)
+      for (let dy = -1; dy <= 1; dy++) {
+        const yy = y + dy; if (yy < 0 || yy >= h) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+          const xx = x + dx; if (xx < 0 || xx >= W) continue;
+          const q = yy * W + xx; if (mask[q] === 0 && !seen[q]) { seen[q] = 1; stack[top++] = q; }
+        }
+      }
+      if (area > n * 0.2) break; // a background, not a letter
+    }
+    const bh = y1 - y0 + 1, bw = x1 - x0 + 1;
+    if (bh < hMin || bh > hMax || bw > wMax || area < 20 || x0 === 0 || y0 === 0 || x1 === W - 1 || y1 === h - 1) continue;
+    comps.push({ x0, x1, y0, y1, px: px.slice(0, area), fill: area / (bw * bh) });
+    if (comps.length > 80) return null; // speckle, not lettering
+  }
+  if (comps.length < 3) return null;
+  const hs = comps.map((c) => c.y1 - c.y0 + 1).sort((a, b) => a - b), mh = hs[hs.length >> 1];
+  comps = comps.filter((c) => { const bh = c.y1 - c.y0 + 1; return bh >= mh * 0.45 && bh <= mh * 1.8; });
+  if (comps.length < 3) return null;
+  // Rows: by the letters' middles, a new row wherever the next letter is well below the last.
+  comps.forEach((c) => { c.cy = (c.y0 + c.y1) / 2; });
+  const byY = comps.slice().sort((a, b) => a.cy - b.cy), rows = [];
+  let cur = [byY[0]];
+  for (let k = 1; k < byY.length; k++) { if (byY[k].cy - byY[k - 1].cy > mh * 0.6) { rows.push(cur); cur = []; } cur.push(byY[k]); }
+  rows.push(cur);
+  const lines = [];
+  for (const r of rows) {
+    r.sort((a, b) => a.x0 - b.x0);
+    // A letter in two pieces (a highlight across it), one above the other: one letter.
+    const m = [];
+    for (const c of r) {
+      const p = m[m.length - 1];
+      const ov = p ? Math.min(p.x1, c.x1) - Math.max(p.x0, c.x0) : -1;
+      if (p && ov >= 0.6 * Math.min(p.x1 - p.x0 + 1, c.x1 - c.x0 + 1)) {
+        const both = new Int32Array(p.px.length + c.px.length); both.set(p.px); both.set(c.px, p.px.length);
+        m[m.length - 1] = { x0: Math.min(p.x0, c.x0), x1: Math.max(p.x1, c.x1), y0: Math.min(p.y0, c.y0), y1: Math.max(p.y1, c.y1), px: both };
+      } else m.push(c);
+    }
+    if (m.length < 2 && r.length < 2) continue; // a lone blob isn't a row of letters
+    const gaps = m.slice(1).map((c, k) => c.x0 - m[k].x1), gs = gaps.slice().sort((a, b) => a - b), mg = gs.length ? gs[gs.length >> 1] : 0;
+    lines.push({ m, gaps, mg, hh: Math.max(...m.map((c) => c.y1 - c.y0 + 1)) });
+  }
+  if (!lines.length || lines.reduce((t, l) => t + l.m.length, 0) < 3) return null;
+  // strict: only what looks like nothing but a title in letters (for a quick look at every frame, not just the likeliest):
+  // a row of four letters or more, each about as tall as the next and not a solid block, together most of the ink.
+  if (strict) {
+    const best = lines.reduce((a, l) => (l.m.length > a.m.length ? l : a));
+    const hh = best.m.map((c) => c.y1 - c.y0 + 1), ww = best.m.map((c) => c.x1 - c.x0 + 1);
+    const avg = hh.reduce((a, b) => a + b, 0) / hh.length, sd = Math.sqrt(hh.reduce((a, b) => a + (b - avg) * (b - avg), 0) / hh.length);
+    const inLetters = lines.reduce((t, l) => t + l.m.reduce((u, c) => u + c.px.length, 0), 0);
+    if (best.m.length < 4 || sd > avg * 0.22 || ww.some((w) => w > avg * 1.6) || inLetters < ink * 0.6 ||
+      best.m.some((c) => c.fill > 0.8 || c.fill < 0.15) || best.mg > avg * 1.5) return null;
+  }
+  const pad = Math.max(4, Math.round(mh * 0.25)), gap = Math.max(2, Math.round(mh * 0.12)), space = Math.round(mh * 0.55);
+  let OW = 0, OH = pad;
+  for (const l of lines) {
+    let w = 0; l.pos = [];
+    l.m.forEach((c, k) => { if (k) w += gap + (l.gaps[k - 1] > Math.max(mh * 0.5, l.mg * 2.2) ? space : 0); l.pos.push(w); w += c.x1 - c.x0 + 1; });
+    OW = Math.max(OW, w + 2 * pad); OH += l.hh + pad;
+  }
+  const out = new Uint8Array(OW * OH).fill(255);
+  let oy = pad;
+  for (const l of lines) {
+    l.m.forEach((c, k) => {
+      const ox = pad + l.pos[k], base = oy + l.hh - (c.y1 - c.y0 + 1);
+      for (let i = 0; i < c.px.length; i++) { const p = c.px[i], y = (p / W) | 0, x = p - y * W; out[(base + y - c.y0) * OW + ox + x - c.x0] = 0; }
+    });
+    oy += l.hh + pad;
+  }
+  return { w: OW, h: OH, data: out };
+}
 // Lettering set at a slant ("Life of Crime"), turned level: the angle at which the letters' rows line up best.
 // null when it's level already.
 function levelled(mask, W, h) {
@@ -409,14 +508,39 @@ function whiteOnly(r, g, b) {
   for (let k = 0; k < n; k++) { const mn = Math.min(r[k], g[k], b[k]), mx = Math.max(r[k], g[k], b[k]); out[k] = mn >= 190 && mx - mn < 40 ? 0 : 255; }
   return out;
 }
-// The same size, turned by a few degrees.
+// The same size, turned by a few degrees (bilinear threshold keeps diagonal strokes smooth for OCR).
 function turned(plane, W, h, deg) {
   const out = new Uint8Array(W * h).fill(255);
   const a = deg * Math.PI / 180, ca = Math.cos(a), sa = Math.sin(a), cx = W / 2, cy = h / 2;
+  const wM1 = W - 1, hM1 = h - 1;
   for (let y = 0; y < h; y++) {
+    const dy = y - cy;
+    const row = y * W;
     for (let x = 0; x < W; x++) {
-      const dx = x - cx, dy = y - cy, sx = Math.round(ca * dx + sa * dy + cx), sy = Math.round(-sa * dx + ca * dy + cy);
-      if (sx >= 0 && sx < W && sy >= 0 && sy < h) out[y * W + x] = plane[sy * W + sx];
+      const dx = x - cx, sx = ca * dx + sa * dy + cx, sy = -sa * dx + ca * dy + cy;
+      const x0 = Math.floor(sx), y0 = Math.floor(sy);
+      if (x0 >= 0 && x0 < wM1 && y0 >= 0 && y0 < hM1) {
+        const fx = sx - x0, fy = sy - y0, k = y0 * W + x0;
+        const v = (plane[k] * (1 - fx) + plane[k + 1] * fx) * (1 - fy) + (plane[k + W] * (1 - fx) + plane[k + W + 1] * fx) * fy;
+        out[row + x] = v < 128 ? 0 : 255;
+      }
+    }
+  }
+  return { w: W, h, data: out };
+}
+// Vertical shear (straightens perspective/comic-book slanted lettering whose baseline slopes up or down).
+function shearedY(plane, W, h, slope) {
+  const out = new Uint8Array(W * h).fill(255);
+  const cx = W / 2, hM1 = h - 1;
+  for (let y = 0; y < h; y++) {
+    const row = y * W;
+    for (let x = 0; x < W; x++) {
+      const sy = y + slope * (x - cx), y0 = Math.floor(sy);
+      if (y0 >= 0 && y0 < hM1) {
+        const fy = sy - y0;
+        const v = plane[y0 * W + x] * (1 - fy) + plane[(y0 + 1) * W + x] * fy;
+        out[row + x] = v < 128 ? 0 : 255;
+      }
     }
   }
   return { w: W, h, data: out };
@@ -517,6 +641,9 @@ function fastVariants(fr) {
   const out = letters.slice(0, 1).map((m) => pgm(W, h, m)).concat([pgm(W, h, y)], letters.slice(1, 2).map((m) => pgm(W, h, m)));
   const dark = darkOnly(y, 0.2);
   if (maskUsable(dark)) out.push(pgm(W, h, dark));
+  // Bouncing letters set again in a row, when the lettering is plainly nothing but a title (about 3 frames in 100).
+  const neat = letters[0] && retyped(letters[0], W, h, true);
+  if (neat) out.push(pgm(neat.w, neat.h, neat.data));
   out.lettering = letters.length ? out[0] : null;
   out.preview = fr.preview;
   fr._fast = out;
@@ -544,6 +671,206 @@ function contrastMask(a, b, keep, minCut) {
   const out = new Uint8Array(n); for (let k = 0; k < n; k++) out[k] = diff[k] > cut ? 0 : 255;
   return out;
 }
+function oppThreshold(diff, keep, minCut, minFrac, strongThr) {
+  const n = diff.length; let strong = 0;
+  for (let k = 0; k < n; k += 4) if (diff[k] > strongThr) strong++;
+  const frac = strong / (n / 4);
+  if (frac < minFrac || frac > 0.65) return null;
+  const hist = new Uint32Array(256); for (let k = 0; k < n; k++) hist[diff[k]]++;
+  let acc = 0, cut = 255; const target = n * (1 - keep);
+  for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc >= target) { cut = v; break; } }
+  cut = Math.max(cut, minCut);
+  const out = new Uint8Array(n);
+  let ink = 0;
+  for (let k = 0; k < n; k++) {
+    if (diff[k] > cut) { out[k] = 0; ink++; } else out[k] = 255;
+  }
+  const inkFrac = ink / n;
+  return inkFrac >= 0.002 && inkFrac <= 0.45 ? { data: out, inkFrac } : null;
+}
+// Universal opponent-colour masks: isolates vivid red, yellow, green, or blue lettering that has almost identical
+// grayscale luminance to a complementary background (e.g. red on dark teal, yellow on blue, blue credits on pale water).
+// Pixel-fraction gated so ordinary frames produce none and pay zero extra OCR cost.
+function opponentMasks(fr) {
+  if (!fr) return [];
+  if (fr._opp) return fr._opp;
+  const { plane: n, r, g, b } = fr;
+  const dRed = new Uint8Array(n), dRedFace = new Uint8Array(n), dYel = new Uint8Array(n), dGrn = new Uint8Array(n), dBlu = new Uint8Array(n), dCoolFace = new Uint8Array(n);
+  for (let k = 0; k < n; k++) {
+    const rk = r[k], gk = g[k], bk = b[k];
+    const mGB = gk > bk ? gk : bk;
+    const red = rk > mGB ? rk - mGB : 0;
+    dRed[k] = red;
+    dRedFace[k] = rk >= 165 ? red : 0; // bright letter face without dark-red 3D extrusion/shadow
+    const mRG = rk < gk ? rk : gk;
+    dYel[k] = mRG > bk ? mRG - bk : 0;
+    const mRB = rk > bk ? rk : bk;
+    dGrn[k] = gk > mRB ? gk - mRB : 0;
+    const maxRG = rk > gk ? rk : gk;
+    dBlu[k] = bk > maxRG ? bk - maxRG : 0;
+    // Bright cool/silver/blue letter face without dark 3D shadow (stone/metallic/ice/comic block titles over warm skies).
+    dCoolFace[k] = bk >= 150 && bk > rk ? bk - rk : 0;
+  }
+  const out = [];
+  const add = (channel, m) => { if (m) out.push(Object.assign(m, { channel })); };
+  const red = oppThreshold(dRed, 0.14, 45, 0.012, 45);
+  const redFace = oppThreshold(dRedFace, 0.10, 60, 0.008, 60);
+  add('red', red);
+  // Only add redFace when it meaningfully trims shadow pixels from red (or when red itself was too wide).
+  if (redFace && (!red || redFace.inkFrac < red.inkFrac * 0.8)) add('redFace', redFace);
+  add('yellow', oppThreshold(dYel, 0.14, 45, 0.012, 45));
+  add('green', oppThreshold(dGrn, 0.14, 40, 0.012, 45));
+  const blue = oppThreshold(dBlu, 0.14, 45, 0.012, 50);
+  add('blue', blue);
+  const coolFace = oppThreshold(dCoolFace, 0.22, 25, 0.02, 25);
+  if (coolFace && coolFace.inkFrac <= 0.30) add('coolFace', coolFace);
+  fr._opp = out;
+  return out;
+}
+// Bradley integral-image local adaptive contrast mask (< 2 ms at 480x270): isolates bright or dark lettering
+// over uneven/gradient/live-action scenes where global luminance thresholds fail.
+function localContrastMask(plane, W, h, rad, delta, darkText) {
+  const n = W * h;
+  const stride = W + 1;
+  const sat = new Uint32Array(stride * (h + 1));
+  for (let y = 0; y < h; y++) {
+    let rowSum = 0;
+    const rOff = y * W, sOff = (y + 1) * stride, pOff = y * stride;
+    for (let x = 0; x < W; x++) {
+      rowSum += plane[rOff + x];
+      sat[sOff + x + 1] = sat[pOff + x + 1] + rowSum;
+    }
+  }
+  const out = new Uint8Array(n);
+  let ink = 0;
+  for (let y = 0; y < h; y++) {
+    const y0 = y > rad ? y - rad : 0, y1 = y + rad + 1 < h ? y + rad + 1 : h;
+    const o0 = y0 * stride, o1 = y1 * stride, rOff = y * W;
+    for (let x = 0; x < W; x++) {
+      const x0 = x > rad ? x - rad : 0, x1 = x + rad + 1 < W ? x + rad + 1 : W;
+      const area = (x1 - x0) * (y1 - y0);
+      const mean = (sat[o1 + x1] - sat[o0 + x1] - sat[o1 + x0] + sat[o0 + x0]) / area;
+      const v = plane[rOff + x];
+      if (darkText ? (v < mean - delta) : (v > mean + delta)) { out[rOff + x] = 0; ink++; } else out[rOff + x] = 255;
+    }
+  }
+  const frac = ink / n;
+  return frac >= 0.003 && frac <= 0.42 ? out : null;
+}
+// 1px morphological erosion of ink (0): peels thick 3D drop shadows / dark outlines that fuse stylized letters together.
+function erodeInk(mask, W, h) {
+  const out = new Uint8Array(W * h).fill(255);
+  let ink = 0;
+  for (let y = 1; y < h - 1; y++) {
+    const row = y * W;
+    for (let x = 1; x < W - 1; x++) {
+      const k = row + x;
+      if (mask[k] === 0 && mask[k - 1] === 0 && mask[k + 1] === 0 && mask[k - W] === 0 && mask[k + W] === 0) {
+        out[k] = 0; ink++;
+      }
+    }
+  }
+  const frac = ink / (W * h);
+  return frac >= 0.002 && frac <= 0.45 ? out : null;
+}
+// Union of active vivid opponent channels (captures multi-colour 2-line titles, e.g. yellow top line + red bottom line).
+function opponentUnion(fr) {
+  const opp = opponentMasks(fr);
+  const picks = [];
+  const redBest = opp.find((m) => m.channel === 'redFace') || opp.find((m) => m.channel === 'red');
+  const yelBest = opp.find((m) => m.channel === 'yellow');
+  const grnBest = opp.find((m) => m.channel === 'green');
+  for (const m of [redBest, yelBest, grnBest]) if (m && m.inkFrac <= 0.25) picks.push(m);
+  if (picks.length < 2) return null;
+  const out = new Uint8Array(fr.plane).fill(255);
+  let ink = 0;
+  for (let k = 0; k < fr.plane; k++) {
+    for (let j = 0; j < picks.length; j++) if (picks[j].data[k] === 0) { out[k] = 0; ink++; break; }
+  }
+  const frac = ink / fr.plane;
+  return frac >= 0.004 && frac <= 0.40 ? out : null;
+}
+// Polar unwrap for circular / arched / emblem title cards ("SHELLBACK SHENANIGANS" around a life preserver,
+// crest/seal logos): unwraps the top arc (-165°..-15°) and bottom arc (+165°..+15°) into two straight horizontal lines.
+function polarUnwrap(src, W, h) {
+  const cx = W / 2, cy = h / 2;
+  const rMin = Math.round(h * 0.14), rMax = Math.round(h * 0.49);
+  const outW = 360, outH = Math.max(20, rMax - rMin), gap = 24, totalH = outH * 2 + gap;
+  const out = new Uint8Array(outW * totalH).fill(255);
+  for (let row = 0; row < outH; row++) {
+    const rTop = rMax - row, rBot = rMin + row;
+    const topOff = row * outW, botOff = (outH + gap + row) * outW;
+    for (let col = 0; col < outW; col++) {
+      const frac = col / (outW - 1);
+      const aTop = (-165 + frac * 150) * Math.PI / 180;
+      const xt = Math.round(cx + rTop * Math.cos(aTop)), yt = Math.round(cy + rTop * Math.sin(aTop));
+      if (xt >= 0 && xt < W && yt >= 0 && yt < h) out[topOff + col] = src[yt * W + xt];
+      const aBot = (165 - frac * 150) * Math.PI / 180;
+      const xb = Math.round(cx + rBot * Math.cos(aBot)), yb = Math.round(cy + rBot * Math.sin(aBot));
+      if (xb >= 0 && xb < W && yb >= 0 && yb < h) out[botOff + col] = src[yb * W + xb];
+    }
+  }
+  return { w: outW, h: totalH, data: out };
+}
+// Circular/arched unwrap variants (at most 2 PGMs: cleanest lettering layer + grayscale luma).
+function polarVariants(fr) {
+  if (!fr) return [];
+  if (fr._polar) return fr._polar;
+  if (!fr._info) fastVariants(fr);
+  const { W, h, y } = fr;
+  const out = [];
+  const l0 = fr._info.layers && fr._info.layers[0];
+  if (l0 && maskUsable(l0)) {
+    const u0 = polarUnwrap(l0, W, h);
+    if (maskUsable(u0.data)) out.push(pgm(u0.w, u0.h, u0.data));
+  }
+  const uy = polarUnwrap(y, W, h);
+  out.push(pgm(uy.w, uy.h, uy.data));
+  fr._polar = out;
+  return out;
+}
+// Tilted & sheared copies of the frame's strongest lettering/opponent masks (only run when upright OCR misses).
+function tiltVariants(fr, wide) {
+  if (!fr) return [];
+  const key = wide ? '_tiltWide' : '_tilt';
+  if (fr[key]) return fr[key];
+  if (!fr._info) fastVariants(fr);
+  const { W, h } = fr;
+  const srcs = [];
+  // Keep Pass 1 compact (at most 3 sources = 6 fast B&W PGMs): cleanest blob-filtered lettering first,
+  // then up to 2 distinct lettering-density opponent masks (preferring yellow & redFace/red & green).
+  const letters = fr._info.layers || [];
+  if (letters[0] && maskUsable(letters[0])) srcs.push(letters[0]);
+  const opp = opponentMasks(fr);
+  const redBest = opp.find((m) => m.channel === 'redFace') || opp.find((m) => m.channel === 'red');
+  const yelBest = opp.find((m) => m.channel === 'yellow');
+  const grnBest = opp.find((m) => m.channel === 'green');
+  for (const om of [yelBest, redBest, grnBest]) {
+    if (srcs.length >= 3) break;
+    if (om && om.inkFrac >= 0.006 && om.inkFrac <= 0.24) srcs.push(om.data);
+  }
+  if (!srcs.length && fr._lcBright) srcs.push(fr._lcBright);
+  const out = [];
+  if (!wide) {
+    for (const m of srcs) {
+      for (const deg of [-18, 18]) { const t2 = turned(m, W, h, deg); if (maskUsable(t2.data)) out.push(pgm(t2.w, t2.h, t2.data)); }
+    }
+  } else {
+    const extraSrcs = [];
+    const union = opponentUnion(fr);
+    if (union) { const er = erodeInk(union, W, h); if (er) extraSrcs.push(er); }
+    if (redBest) { const erR = erodeInk(redBest.data, W, h); if (erR) extraSrcs.push(erR); }
+    for (const m of extraSrcs) {
+      for (const deg of [-18, 18]) { const t2 = turned(m, W, h, deg); if (maskUsable(t2.data)) out.push(pgm(t2.w, t2.h, t2.data)); }
+    }
+    for (const m of srcs.slice(0, 2)) {
+      for (const deg of [-26, 26]) { const t2 = turned(m, W, h, deg); if (maskUsable(t2.data)) out.push(pgm(t2.w, t2.h, t2.data)); }
+      for (const sl of [-0.28, 0.28]) { const s2 = shearedY(m, W, h, sl); if (maskUsable(s2.data)) out.push(pgm(s2.w, s2.h, s2.data)); }
+    }
+  }
+  fr[key] = out;
+  return out;
+}
 // Stage 2 (extra): heavier versions computed lazily from the same decoded frame only when stage 1 didn't match.
 function extraVariants(fr) {
   if (!fr) return [];
@@ -553,6 +880,13 @@ function extraVariants(fr) {
   const { layers: letters } = fr._info;
   const out = [];
   const pushMask = (m, mw, mh) => { if (m && maskUsable(m)) out.push(pgm(mw || W, mh || h, m)); };
+  // First, the lettering (and the strongest colour of lettering, when it stands out from the rest) set again in tidy rows:
+  // bouncing cartoon letters ("SHELL SHOCKED") read only that way, and once read, the rest of this frame's versions aren't.
+  const opp0 = opponentMasks(fr).find((m) => m.inkFrac <= 0.3);
+  for (const m of [letters[0], opp0 && opp0.data]) {
+    const t2 = m && retyped(m, W, h);
+    if (t2) out.push(pgm(t2.w, t2.h, t2.data));
+  }
   // Slanted lettering turned level.
   const flat = letters[0] && levelled(letters[0], W, h);
   pushMask(flat);
@@ -560,6 +894,16 @@ function extraVariants(fr) {
   if (letters[1]) { const both = new Uint8Array(plane); for (let k = 0; k < plane; k++) both[k] = letters[0][k] & letters[1][k]; pushMask(both); }
   pushMask(brightOnly(g, 0.18));
   pushMask(contrastMask(b, g, 0.18, 25));
+  for (const om of opponentMasks(fr)) {
+    pushMask(om.data);
+    // 1px erosion on bright cool/red 3D letter faces separates tightly-kerned shadowed block letters cleanly.
+    if (om.channel === 'coolFace' && om.inkFrac >= 0.03) pushMask(erodeInk(om.data, W, h));
+  }
+  // Local adaptive contrast (bright text over uneven/live-action scenes and glowing/shadowed comic titles).
+  const lcRad = Math.max(8, Math.round(W / 32));
+  const lcBright = localContrastMask(y, W, h, lcRad, 28, false);
+  fr._lcBright = lcBright;
+  pushMask(lcBright);
   const white = whiteOnly(r, g, b);
   if (maskUsable(white)) {
     out.push(pgm(W, h, white));
@@ -779,23 +1123,27 @@ function usualMoments(a, tol) {
   return groups.map((g) => g.mid);
 }
 // How many episodes a video of secs holds, by the show's usual episode length in minutes (0: not known).
+// Supports multi-episode compilations / marathon rips up to 12 episodes.
 function partsIn(secs, usualMins) {
   if (!secs || !usualMins) return 0;
-  return Math.max(1, Math.min(4, Math.round(secs / runSecs(usualMins))));
+  return Math.max(1, Math.min(12, Math.round(secs / runSecs(usualMins))));
 }
 
 function windowsFor(secs, maxParts) {
   const d = secs || 1320;
   // maxParts: how many episodes the video holds, worked out from the show's episode length (1 for a show whose
-  // episodes are as long as the video; 3 for 7-minute shorts in a half-hour). 0 when that isn't known: then one
-  // cartoon per 11 minutes.
-  const parts = maxParts ? Math.min(maxParts, 4) : Math.max(1, Math.min(4, Math.round(d / 660)));
+  // episodes are as long as the video; 3 for 7-minute shorts in a half-hour; up to 12 for compilations). 0 when that
+  // isn't known: then one cartoon per 11 minutes.
+  const parts = maxParts ? Math.min(maxParts, 12) : Math.max(1, Math.min(12, Math.round(d / 660)));
+  const span = d / parts;
   const out = [];
   for (let i = 0; i < parts; i++) {
-    const start = (d * i) / parts;
+    const start = span * i;
+    const pre = parts >= 3 ? Math.min(150, Math.round(span * 0.25)) : 150;
+    const winLen = parts >= 3 ? Math.min(300, Math.round(span * 0.55)) : 300;
     out.push(i === 0
       ? { from: 0, len: Math.min(240, d), likely: Math.min(50, d / 4) }
-      : { from: Math.max(0, start - 150), len: Math.min(300, d - Math.max(0, start - 150)), likely: start + 10 });
+      : { from: Math.max(0, start - pre), len: Math.min(winLen, d - Math.max(0, start - pre)), likely: start + 10 });
   }
   return out;
 }
@@ -807,8 +1155,31 @@ function fadeOrder(blacks, likely) {
     .map((b) => ({ b, score: -Math.min(b.b - b.a, 2) + Math.abs(b.b - likely) / 120 }))
     .sort((x, y) => x.score - y.score).map((x) => x.b);
 }
-// Words from a cartoon's opening credits (including common OCR slips like "Srory By").
-const CREDITS = /\b(?:s[tr][o0er]r[a-z]*\s*b[yv]|brery\s*b[yv]|story ?board|written|creat[a-z]*\s*b[yv]|directors?\b|director|animation|supervising|producer|creative)\b/i;
+// Words from a show's opening credits (including common OCR slips like "Srory By", "writtan by", "diractors").
+const CREDITS = /\b(?:s[tr][o0er]r[a-z]*\s*b[yv]|brery\s*b[yv]|st[o0]r?y?\s*b[o0]ard|writt[aeo]n\s*b[yv]|written|teleplay\s*b[yv]|creat[a-z]*\s*b[yv]|direct[a-z]*\s*b[yv]|dir[aeo]ct[ao]rs?\b|music\s*b[yv]|produc[a-z]*\s*b[yv]|developed\s*b[yv]|art\s+direct|director|animation|supervising|producer|creative|starring\s+in)\b/i;
+// Credits that commonly appear just BEFORE the title card (e.g. "CREATED BY ...", "STARRING IN").
+const PRE_CREDITS = /\b(?:creat[a-z]*\s*b[yv]|starring\s+in|executive\s+produc)/i;
+
+// Fast native blackdetect on a tight local window (catches short 0.06–0.4 s black flashes between episodes or
+// between a title card and its opening credits that fall between stills()'s 2 fps samples).
+function fineBlacks(file, from, len) {
+  return new Promise((resolve) => {
+    const args = ['-hide_banner', '-loglevel', 'info', '-nostdin', '-copyts', ...protocolArgs(file),
+      '-ss', String(Math.max(0, from)), '-t', String(Math.max(1, len)), '-i', file,
+      '-vf', 'blackdetect=d=0.06:pix_th=0.12', '-an', '-sn', '-dn', '-f', 'null', '-'];
+    let err = '', child;
+    try { child = spawn(ffmpegPath(), args, { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] }); } catch (e) { return resolve([]); }
+    const timer = setTimeout(() => { try { child.kill(); } catch (e) {} resolve([]); }, 30000);
+    child.stderr.on('data', (d) => { if (err.length < 2e5) err += d; });
+    child.on('error', () => { clearTimeout(timer); resolve([]); });
+    child.on('close', () => {
+      clearTimeout(timer);
+      const out = [];
+      for (const m of err.matchAll(/black_start:([\d.]+)\s+black_end:([\d.]+)/g)) out.push({ a: +m[1], b: +m[2] });
+      resolve(out);
+    });
+  });
+}
 
 // Every part's thumbnails are made at once (each on its own core), so the later parts are
 // usually ready by the time the first part's cards have been read.
@@ -852,6 +1223,7 @@ async function scanFileNow(file, secs, opts, live) {
   const quietAll = quick ? wins.map((w) => quietGaps(file, w.from, w.len)) : [];
   let quickTried = 0, quickHits = 0;
   const cardHits = []; // every title card found: { t, hit }
+  const heardAt = new Map(); // later cartoons heard clearly whose start was found: part → where it starts
   const creditsLooked = new Set(); // parts whose credits were stepped back from (see readFrameNow)
   // Only make full-window thumbnails lazily when quick look (or learned cardAt) misses, unless already made ahead.
   const allStills = opts.stills || (quick || opts.cardAt != null ? [] : prepareStills(file, secs, opts.maxParts));
@@ -909,23 +1281,36 @@ async function scanFileNow(file, secs, opts, live) {
     let hit = null, confirmed = false;
     const after = [];
     const needSelf = strict === 2 ? 2 : strict ? 1 : 0;
+    const hasReadableText = (s) => {
+      const t = String(s || '');
+      if (t.replace(/[^A-Za-z]/g, '').length >= 3) return true;
+      return /^\s*[A-Za-z0-9]{2,3}\s*$/.test(t);
+    };
     const names = (x, target) => {
-      const m = x.replace(/[^A-Za-z]/g, '').length >= 3 && opts.isMatch([x], i);
+      const m = hasReadableText(x) && opts.isMatch([x], i);
       return !!m && (!target.entry || m.entry === target.entry);
     };
     const isConfirmed = (h) => !needSelf || read.concat(strict === 2 ? after : []).filter((x) => names(x, h)).length >= needSelf;
+    const seenRaw = new Set();
     const acceptText = (text) => {
       const s = String(text || '').slice(0, 300);
+      const readable = hasReadableText(s);
       if (hit && strict === 2) {
-        if (s.replace(/[^A-Za-z]/g, '').length >= 3) after.push(s);
+        if (readable) after.push(s);
         if (isConfirmed(hit)) { confirmed = true; return true; }
         return false;
       }
-      if (s.replace(/[^A-Za-z]/g, '').length >= 3) read.push(s);
+      if (!readable) return false;
+      read.push(s);
+      // Skip re-running matchCardText only on 3rd+ exact identical string (1st and 2nd identical readings can still
+      // raise homeCount from 1→2 for single-word titles like "13" or "Pickles").
+      const dupKey = s.toLowerCase();
+      const seenBefore = seenRaw.has(dupKey) ? (seenRaw.has(dupKey + '\0') ? 2 : 1) : 0;
+      seenRaw.add(seenBefore ? dupKey + '\0' : dupKey);
       // (A title none of whose words was read cleanly, only pieced together from a jumble, isn't the end of the frame,
       // likely or not: "SKRAB| BLOND" in S06E01 was taken for season 3's "Krabby Land" after two quick versions, where
       // all of them read "KRABBY ROAD".)
-      if ((!hit || !(hit.words > 0)) && opts.isMatch && read.length) {
+      if (seenBefore < 2 && (!hit || !(hit.words > 0)) && opts.isMatch && read.length) {
         const m = opts.isMatch(read, i);
         if (m && (!run.minScore || m.score >= run.minScore)) {
           hit = m;
@@ -962,15 +1347,48 @@ async function scanFileNow(file, secs, opts, live) {
       const extra = extraVariants(fr);
       await tryList(extra, '11', job2);
       job2.off = true;
-      if (!confirmed && !(opts.cancelled && opts.cancelled())) {
+      // Wave 2.5: if upright variants missed (and didn't already get a clear >= 0.85 read that tilting would distort),
+      // try bilinear tilt (±18°) on high-probability card slots (chapter starts, post-fade, top 2 stills, or Deep Scan)
+      // when Wave 1+2 actually saw text on screen. Saves 6–12 wasted rotated OCRs on ordinary cartoon freeze frames!
+      const allowTilt = !!(run.fromChapter || run.rightAfterBlack || run.topStill || opts.deep);
+      if (!confirmed && allowTilt && read.length > 0 && !(hit && hit.score >= 0.85) && !(opts.cancelled && opts.cancelled())) {
+        const preTiltLen = read.length, preTiltHit = hit;
+        const jobT = { off: false };
+        await tryList(tiltVariants(fr, false), '11', jobT);
+        // Circular/arched text unwrap (2 PGMs, ~50 ms): reads curved title cards around crests/emblems/rings
+        // when upright & tilted passes missed on a top card slot.
+        if (!confirmed && !(hit && hit.score >= 0.85) && !(opts.cancelled && opts.cancelled())) {
+          await tryList(polarVariants(fr), '11', jobT);
+        }
+        jobT.off = true;
+        // If tilted/polar warping didn't find a title match, discard its warped readings so distorted
+        // non-title artwork (e.g. a circular character eye) can't pool hallucinated words with later frames.
+        if (!confirmed && hit === preTiltHit) read.length = preTiltLen;
+      }
+      // Only spend 960px decode, psm 6, end-of-still, and steep tilt if Wave 1+2+tilt actually saw readable text
+      // (or on a multi-second still that could still fade in later): skips wasted ffmpeg/OCR on blank action frames.
+      const sawAnyText = read.length > 0 || run.secs >= 1.5;
+      if (!confirmed && sawAnyText && !(opts.cancelled && opts.cancelled())) {
         const job3 = { off: false };
         const soon = (p) => { p.catch(() => {}); return p; };
-        const blockP = fast.lettering ? soon(readMany([fast.lettering], '6', job3)) : null;
+        const blockList = (fast.lettering ? [fast.lettering] : []).concat(allowTilt ? opponentMasks(fr).slice(0, 1).map((om) => pgm(fr.W, fr.h, om.data)) : []);
+        const blockP = blockList.length ? soon(readMany(blockList, '6', job3)) : null;
         // Skip 960px extra ffmpeg decode on blind sweep upgrades (run.onlyHit): 480px extraVariants + psm 6 already ran.
         // (A video on the Plex server: the wider frame and the end of the still are fetched only when their turn comes, each
         // over the connection, and not at all once the card is read.)
         const now = (mk) => (mk && !remote ? mk() : mk);
-        const wideP = now(!run.onlyHit ? () => soon(taking(decodeFrame(file, run.t, 960)).then((wfr) => (wfr && !job3.off ? readMany(fastVariants(wfr), '11', job3) : []))) : null);
+        const wideP = now(!run.onlyHit && read.length > 0 ? () => soon(taking(decodeFrame(file, run.t, 960)).then((wfr) => {
+          if (!wfr || job3.off) return [];
+          const wImgs = fastVariants(wfr).slice();
+          // Include eroded 960px opponent masks on chapter starts / Deep Scan for dense 3D-outlined comic cards.
+          if (run.fromChapter || opts.deep) {
+            for (const om of opponentMasks(wfr).slice(0, 2)) {
+              const er = erodeInk(om.data, wfr.W, wfr.h);
+              if (er) wImgs.push(pgm(wfr.W, wfr.h, er));
+            }
+          }
+          return readMany(wImgs, '11', job3);
+        })) : null);
         const endP = now(run.secs >= 1.5 ? () => soon(taking(decodeFrame(file, run.start + run.secs - 0.4)).then((efr) => {
           if (!efr || job3.off || frameDiff(fr, efr) < 2.5) return [];
           return readMany(fastVariants(efr).concat(extraVariants(efr)), '11', job3);
@@ -981,30 +1399,74 @@ async function scanFileNow(file, secs, opts, live) {
         if (!confirmed && endP) await tryResolved(got(endP));
         job3.off = true;
       }
+      // Steep tilt (±26°) & comic-book shear (±0.28) only on chapter-start cards or Deep Scan when words were seen.
+      if (!confirmed && (run.fromChapter || opts.deep) && !(hit && hit.score >= 0.85) && (opts.deep || read.some(hasRealWords)) && !(opts.cancelled && opts.cancelled())) {
+        const preWideLen = read.length, preWideHit = hit;
+        const jobW = { off: false };
+        await tryList(tiltVariants(fr, true), '11', jobW);
+        jobW.off = true;
+        if (!confirmed && hit === preWideHit) read.length = preWideLen;
+      }
     }
-    // A cartoon's opening credits come straight after its title card, and a card can be on screen for two seconds over a
-    // moving picture: "The Donut of Shame", lightning flashing behind it, is no still moment and has no fade before it,
-    // so nothing else looks there. Credits read here (SpongeBob's run 10 seconds, three screens): step back a second at a
-    // time until the picture isn't credits any more, and read that for the card. Once per part.
-    if (!hit && likely && (run.start != null || run.t != null) && !creditsLooked.has(i) && CREDITS.test(read.join(' '))) {
+    // A show's opening credits come right around its title card (usually immediately after, or "Created By" right before).
+    // When credits are read on any frame (likely or tail), step away from the credits to find the card even if it sits over
+    // a moving background or outside the initial likely zone. Once per part.
+    const creditText = read.join(' ');
+    if (!hit && (run.start != null || run.t != null) && !creditsLooked.has(i) && CREDITS.test(creditText)) {
       creditsLooked.add(i);
+      const tryCreditAt = async (tt) => {
+        const cfr = await taking(decodeFrame(file, tt)).catch(() => null);
+        if (!cfr) return 'none';
+        const cfast = fastVariants(cfr);
+        const cquick = await readMany(cfast, '11');
+        if (CREDITS.test(cquick.join(' '))) return 'credit';
+        // Evaluate each stepped frame with a fresh reading buffer so the previous frame's credits jumble
+        // never pollutes the title card's own readings.
+        const cRead = [];
+        let cHit = null, cConf = false;
+        const cAccept = (text) => {
+          const s = String(text || '').slice(0, 300);
+          if (!hasReadableText(s)) return false;
+          cRead.push(s);
+          if ((!cHit || !(cHit.words > 0)) && opts.isMatch) {
+            const m = opts.isMatch(cRead, i);
+            if (m && (!run.minScore || m.score >= run.minScore)) {
+              cHit = m;
+              if ((!needSelf || cRead.filter((x) => names(x, cHit)).length >= needSelf) && cHit.words > 0) { cConf = true; return true; }
+            }
+          }
+          return false;
+        };
+        const cjob = { off: false };
+        for (const text of cquick) if (cAccept(text)) break;
+        if (!cConf) await readManyEarly(extraVariants(cfr), '11', cjob, cAccept);
+        if (!cConf) await readManyEarly(tiltVariants(cfr, false), '11', cjob, cAccept);
+        cjob.off = true;
+        if (cHit) {
+          hit = cHit; confirmed = cConf;
+          read.length = 0; read.push(...cRead);
+          run.t = tt;
+        }
+        return cHit ? 'hit' : 'miss';
+      };
       let misses = 0;
       // For a still moment, step back from its start; for a probe (secs === 0), run.start is the earlier black/quiet gap,
       // so step back from run.t itself to avoid jumping over a card sitting between the gap and the credits.
       const base = run.secs ? run.start : run.t;
       for (let n = 0, t = base - 1; n < 12 && t > 0 && !hit; n++, t -= 1.2) {
         if (opts.cancelled && opts.cancelled()) break;
-        const cfr = await taking(decodeFrame(file, t)).catch(() => null);
-        if (!cfr) continue;
-        const cfast = fastVariants(cfr);
-        const cquick = await readMany(cfast, '11');
-        if (CREDITS.test(cquick.join(' '))) continue; // still the credits: further back
-        const cjob = { off: false };
-        for (const text of cquick) if (acceptText(text)) break;
-        if (!confirmed) await tryList(extraVariants(cfr), '11', cjob);
-        cjob.off = true;
-        if (hit) run.t = t;
-        if (hit || ++misses >= 2) break;
+        const st = await tryCreditAt(t);
+        if (st === 'hit' || (st === 'miss' && ++misses >= 2)) break;
+      }
+      // "CREATED BY ..." / "STARRING IN" often appears 1.5–4.5 s BEFORE the title card: step forward if step-back missed.
+      if (!hit && PRE_CREDITS.test(creditText)) {
+        const fwdBase = run.secs ? run.start + run.secs : run.t;
+        for (const dt of [1.5, 3.0, 4.5]) {
+          const t = fwdBase + dt;
+          if ((opts.cancelled && opts.cancelled()) || (secs && t >= secs - 2)) break;
+          const st = await tryCreditAt(t);
+          if (st === 'hit') break;
+        }
       }
     }
     if (hit && strict && !isConfirmed(hit)) { hit = null; run.unsure = true; }
@@ -1013,7 +1475,7 @@ async function scanFileNow(file, secs, opts, live) {
     if (hit && hit.longer && !(opts.cancelled && opts.cancelled())) {
       for (const d of [1.5, 3]) {
         const more = (await readMany(await frameVariants(file, run.t + d, false).catch(() => [])).catch(() => []))
-          .filter((x) => x.replace(/[^A-Za-z]/g, '').length >= 3).map((x) => x.slice(0, 300));
+          .filter(hasReadableText).map((x) => x.slice(0, 300));
         const m2 = more.length && opts.isMatch(read.concat(more), i);
         if (m2 && m2.entry === hit.longer) { hit = m2; read.push(...more); break; }
       }
@@ -1033,7 +1495,7 @@ async function scanFileNow(file, secs, opts, live) {
     run.read = read;
     if (read.length && !run.unsure && (!run.onlyHit || hit)) texts.push({ part: i, t: Math.round(run.t * 10) / 10, start: Math.round(run.start * 10) / 10, secs: run.secs, texts: read });
     if (opts.onFrame) opts.onFrame();
-    if (hit) cardHits.push({ t: run.t, hit });
+    if (hit) cardHits.push({ part: i, t: run.t, hit });
     if (hit && opts.onFound) {
       // How long after the fade to black (and the silence) before it the card was (shows put their cards at the same
       // place each time), and how long that silence was. (Found before the thumbnails were made: the silence stands
@@ -1129,6 +1591,8 @@ async function scanFileNow(file, secs, opts, live) {
     // Where this show's first title card was in the videos read before this one (most shows put it in the same
     // place every time).
     const seenAt = i === 0 && opts.cardAt != null && opts.cardAt >= wins[i].from && opts.cardAt <= wins[i].from + wins[i].len ? opts.cardAt : null;
+    // Shows with variable cold opens (cards between 2–4 min) don't cluster within ±2 s, so use their learned median zone.
+    const winLikely = seenAt != null ? seenAt : (i === 0 && opts.cardLikely != null && opts.cardLikely >= wins[i].from && opts.cardLikely <= wins[i].from + wins[i].len ? opts.cardLikely : wins[i].likely);
     // (And the other places it was, at most two: a look at each too.)
     // (Also where a first card is when nothing has been learned: after one video whose card came late, House Fancy's at 87 s,
     // the next one looked near 87 s alone and missed Penny Foolish at 46 s.)
@@ -1138,7 +1602,7 @@ async function scanFileNow(file, secs, opts, live) {
         if (t >= wins[i].from && t <= wins[i].from + wins[i].len && Math.abs(t - seenAt) > 6 && !alsoAt.some((o) => Math.abs(o - t) <= 6)) alsoAt.push(t);
       });
     }
-    let k = 0, found = false, foundHit = null;
+    let k = 0, found = false, foundHit = null, heardEarly = false;
     runs = null; curBlacks = [];
     const tried = []; // moments a moment after a fade already read for this part
     // The quick look: the silent gap likeliest to be the one before this cartoon (a long one, near where its card is
@@ -1152,8 +1616,11 @@ async function scanFileNow(file, secs, opts, live) {
     // exact same quickLooks/tryRuns/later/sweep pass and go straight to cached stills + multi-size deep OCR.
     const skipNormal = !!(opts.deep && opts.followUp && opts.missedParts && opts.missedParts.has(i));
     curQuiet = !skipNormal && quick ? await quietAll[i] : [];
-    if (!skipNormal && ((quick && curQuiet.length) || seenAt != null)) {
-      const near = seenAt != null ? seenAt : wins[i].likely, len = opts.cardQuietLen;
+    // DVD/BluRay chapter markers inside this part's window (skipping t < 5 s file start): most TV DVD/BluRay rips
+    // place Chapter 1 right at the title card after the cold open / theme song. Probing it first hits on frame 1!
+    const winChaps = (opts.chapters || []).filter((c) => c.start >= Math.max(5, wins[i].from) && c.start <= wins[i].from + wins[i].len - 3);
+    if (!skipNormal && ((quick && curQuiet.length) || seenAt != null || winChaps.length)) {
+      const near = winLikely, len = opts.cardQuietLen;
       const gap = curQuiet.filter((q) => q.b - q.a >= 0.4 && q.b < wins[i].from + wins[i].len - 2)
         .map((q) => ({ q, score: -Math.min(q.b - q.a, 2) + Math.abs(q.b - near) / 120 + (len ? Math.abs(q.b - q.a - len) : 0) }))
         .sort((x, y) => x.score - y.score).map((x) => x.q)[0];
@@ -1167,6 +1634,14 @@ async function scanFileNow(file, secs, opts, live) {
           .sort((x, y) => x.score - y.score).slice(0, 2).forEach((x) => looks.push({ t: x.r.t, start: x.r.start, secs: x.r.secs }));
         afterQuiet.slice(1).forEach((d) => looks.push({ t: gap.b + d, start: gap.b, secs: 0 }));
         if (!afterQuiet.length && !looks.length) looks.push({ t: gap.b + 1.2, start: gap.b, secs: 0 });
+      }
+      // Put chapter-start probes (+1.8 s) right at the front (before full-window thumbnails!).
+      if (winChaps.length) {
+        const bestChaps = winChaps.slice().sort((a, b) => Math.abs(a.start - near) - Math.abs(b.start - near)).slice(0, 2);
+        bestChaps.reverse().forEach((c) => {
+          const ct = c.start + 1.8;
+          if (!looks.some((l) => Math.abs(l.t - ct) < 1.5)) looks.unshift({ t: ct, start: c.start, secs: 0, fromChapter: true });
+        });
       }
       // Where this show's first card usually is, always among the three looks: second, after the look the gap gives (first
       // when no gap was found near it: a silence at the very start of the video was taken, and that look came 4th).
@@ -1183,14 +1658,15 @@ async function scanFileNow(file, secs, opts, live) {
           if (st) { l.start = st.start; l.secs = st.secs; }
         }
       }
-      const quickLooks = looks.filter((l, j) => !looks.slice(0, j).some((o) => Math.abs(o.t - l.t) < 1)).slice(0, 3 + alsoAt.length);
+      const quickLooks = looks.filter((l, j) => !looks.slice(0, j).some((o) => Math.abs(o.t - l.t) < 1)).slice(0, 3 + alsoAt.length + (winChaps.length ? 1 : 0));
       for (const [q, look] of quickLooks.entries()) {
         if (opts.cancelled && opts.cancelled()) break;
         report(i, 0.1);
         quickTried++;
         const run = { t: look.t, start: look.start, secs: look.secs, probe: true, rightAfterBlack: true };
-        // (This one taken first, then the next one made ahead: making one lets go of any other made before.)
-        const reading = readFrame(run, i, true, look.secs ? 0 : 2);
+        // Chapter-start probes sit right on a known structural boundary (like a still after a fade): allow normal
+        // variant pooling (handling 2-colour titles like yellow+red lines cleanly).
+        const reading = readFrame(run, i, true, look.secs || look.fromChapter ? 0 : 2);
         makeAhead(quickLooks.slice(q + 1, q + 1 + AHEAD).map((r) => ({ run: r, readFast: false })));
         const hit = await reading;
         if (hit) { found = true; foundHit = hit; quickHits++; break; }
@@ -1224,7 +1700,7 @@ async function scanFileNow(file, secs, opts, live) {
       if (!skipNormal) {
       // Most likely spots first; at most 30 still moments per cartoon. Where this show's first title card was in
       // the videos read before this one comes first of all.
-      const tryRuns = rankRuns(runs, seenAt != null ? seenAt : wins[i].likely).slice(0, i ? 45 : 30);
+      const tryRuns = rankRuns(runs, winLikely, winChaps).slice(0, i ? 45 : 30);
       if (seenAt != null) {
         const near = tryRuns.findIndex((r) => Math.abs(r.t - seenAt) <= 3);
         if (near > 0) tryRuns.unshift(tryRuns.splice(near, 1)[0]);
@@ -1243,7 +1719,7 @@ async function scanFileNow(file, secs, opts, live) {
       // where a card is expected. Once this show's cards have been found, exactly as long after the fade as they were
       // (give or take a little), and before anything else: usually the first look finds it.
       const after = opts.cardAfterBlack;
-      const probeBlacks = fadeOrder(runs.blacks, seenAt != null ? seenAt : wins[i].likely).slice(0, 2);
+      const probeBlacks = fadeOrder(runs.blacks, winLikely).slice(0, 2);
       const offsets = after != null ? [after, after + 0.8, after - 0.8].filter((d) => d >= 0.3) : [0.8, 1.6, 2.4, 3.2];
       const probes = [].concat(...probeBlacks.map((b) => offsets.map((d) => ({ t: b.b + d, start: b.b, secs: 0, probe: true, rightAfterBlack: true }))));
       // (The exact moment after the likeliest fade first; the rest after the likeliest still moments.)
@@ -1259,13 +1735,9 @@ async function scanFileNow(file, secs, opts, live) {
         if (opts.cancelled && opts.cancelled()) break;
         if (budget <= 0) break;
         report(i, 0.2 + 0.8 * (k++ / tryRuns.length));
-        // The likeliest few still moments (and any look straight after a black moment) get every version of the picture.
-        // (The looks after a fade don't use up the still moments' turns: those found most of the cards before.)
-        // (A look a moment after a fade the quick look already took isn't taken again. Still moments are read again:
-        // the usual search reads one's last frame too, where a card fading in is clearest, and the quick look's
-        // thumbnails of only 12 seconds can end a still moment elsewhere; "Out of Toon" was missed that way.)
         if (skip(run)) continue;
         const likelyNow = (!run.probe && stillsRead < 4) || run.rightAfterBlack;
+        if (!run.probe && stillsRead < 2) run.topStill = true;
         if (!likelyNow) {
           // Tail of non-likely 4-variant frames: decode clustered still runs in one decodeRange pass when worthwhile
           // and read 3 frames in parallel per wave to saturate all OCR workers while judging in exact order.
@@ -1296,6 +1768,7 @@ async function scanFileNow(file, secs, opts, live) {
                 }
               }
             }
+            let tailUpgrades = 0;
             for (let b = 0; b < tail.length; b += 3) {
               if (opts.cancelled && opts.cancelled()) break;
               const wave = tail.slice(b, b + 3);
@@ -1304,6 +1777,18 @@ async function scanFileNow(file, secs, opts, live) {
               const hitsW = await Promise.all(wave.map((x) => readFrame(x.run, i, false)));
               for (let w = 0; w < wave.length; w++) {
                 if (hitsW[w]) { found = true; foundHit = hitsW[w]; break; }
+              }
+              if (found) break;
+              // On part 0 when the show's first-card timing isn't fixed (cold-open shows or specials with late intros),
+              // upgrade tail frames that clearly show words on screen using strict=1 so mid-episode signs can't false-match.
+              for (let w = 0; w < wave.length && !found && i === 0 && seenAt == null && tailUpgrades < 4; w++) {
+                if (opts.cancelled && opts.cancelled()) break;
+                const rW = wave[w].run;
+                if ((rW.read || []).some(hasRealWords)) {
+                  tailUpgrades++;
+                  const up = await readFrame(Object.assign({}, rW, { preRead: rW.read }), i, true, true);
+                  if (up) { found = true; foundHit = up; break; }
+                }
               }
               if (found) break;
             }
@@ -1342,12 +1827,40 @@ async function scanFileNow(file, secs, opts, live) {
           }
         }
       }
+      // Still no first title card on a longer video (6+ min): long cold opens / live-action intros (e.g. Patchy the
+      // Pirate specials, prestige dramas) can push the title card past 4 minutes (up to ~9 minutes). Check only
+      // post-black-fade stills and longest holds in 4..9 min with strict matching so mid-episode signs can't false-match.
+      if (!found && i === 0 && (secs || 0) >= 360 && !opts.skipLate && !(opts.cancelled && opts.cancelled())) {
+        const lateFrom = 240, lateLen = Math.min(300, Math.floor(secs - 60) - lateFrom);
+        if (lateLen >= 30) {
+          const late = await stills(file, lateFrom, lateLen).catch(() => null);
+          if (late) {
+            curBlacks = late.blacks || [];
+            const rankedLate = rankRuns(late, lateFrom + 120);
+            const lateCands = rankedLate.filter((r) => r.rightAfterBlack).slice(0, 4);
+            rankedLate.filter((r) => !r.rightAfterBlack && r.secs >= 2.0)
+              .sort((a, b) => b.secs - a.secs).slice(0, 2).forEach((r) => lateCands.push(r));
+            fadeOrder(late.blacks, lateFrom + 120).filter((b) => b.b - b.a >= 0.6).slice(0, 2)
+              .forEach((b) => {
+                if (!lateCands.some((c) => Math.abs(c.t - (b.b + 1.2)) < 2)) {
+                  lateCands.push({ t: b.b + 1.2, start: b.b, secs: 0, probe: true, rightAfterBlack: true });
+                }
+              });
+            for (const run of lateCands) {
+              if (opts.cancelled && opts.cancelled()) break;
+              // Require a clear word-backed read (>= 0.85) in the 4..9 min late-intro window so mid-episode
+              // signs/dialogue never false-match while real late title cards (e.g. 0.88+) still hit cleanly.
+              const hit = await readFrame(Object.assign({}, run, { onlyHit: true, minScore: 0.85 }), i, true, true);
+              if (hit) { found = true; foundHit = hit; break; }
+            }
+          }
+        }
+      }
       }
     }
     // If a later cartoon's card still wasn't read after the ranked moments, try listening before running the expensive
     // 360 s "later" search and 66-frame sweep: on unreadable cards (like "The Main Drain" or "Boating Buddies"'s mate),
     // listening identifies the episode in a few seconds and skips ~20-30 s of fruitless frame decoding and OCR.
-    let heardEarly = false;
     if (!skipNormal && !found && i > 0 && opts.tryListen && !(opts.cancelled && opts.cancelled())) {
       if (await opts.tryListen(i)) { found = true; heardEarly = true; }
     }
@@ -1412,7 +1925,9 @@ async function scanFileNow(file, secs, opts, live) {
               const sfr = width === 960 ? fr960 : width === 400
                 ? (await taking(decodeFrame(file, tt, 400)).catch(() => null)) || scaleFrame(fr960, 400)
                 : scaleFrame(fr960, width);
-              const imgs = width === 480 || width === 400 ? fastVariants(sfr).concat(extraVariants(sfr)) : fastVariants(sfr);
+              const imgs = width === 480
+                ? fastVariants(sfr).concat(extraVariants(sfr), tiltVariants(sfr, false))
+                : width === 400 ? fastVariants(sfr).concat(extraVariants(sfr)) : fastVariants(sfr);
               imgs.preview = fr960.preview;
               return imgs;
             }));
@@ -1423,14 +1938,14 @@ async function scanFileNow(file, secs, opts, live) {
                 const before = read.length;
                 if (opts.cancelled && opts.cancelled()) { job.off = true; return 'cancel'; }
                 for (const text of await readsOf[wi][pi]) {
-                  if (text.replace(/[^A-Za-z]/g, '').length >= 3) read.push(text.slice(0, 300));
+                  if (text.replace(/[^A-Za-z]/g, '').length >= 3 || /^\s*[A-Za-z0-9]{2,3}\s*$/.test(text)) read.push(text.slice(0, 300));
                 }
                 const mine = read.slice(before);
                 const m = opts.isMatch && mine.length ? opts.isMatch(mine, i) : null;
                 if (m) {
                   const key = m.entry ? m.entry.name : String(m);
                   (votes[key] = votes[key] || []).push(mine);
-                  if (votes[key].length >= 2) { hit = m; hitTexts = [].concat.apply([], votes[key]).slice(0, 30); break; }
+                  if (votes[key].length >= 2) { hit = m; hitTexts = [].concat.apply([], votes[key]).slice(0, 90); break; }
                 }
               }
               if (hit) break;
@@ -1446,7 +1961,7 @@ async function scanFileNow(file, secs, opts, live) {
           }
           // Only the readings that made the match are kept (see above).
           if (hit) texts.push({ part: i, t: Math.round(tt * 10) / 10, start: Math.round(run.start * 10) / 10, secs: run.secs, texts: hitTexts, deep: true });
-          if (hit) { found = true; foundHit = hit; cardHits.push({ t: tt, hit }); if (opts.onFound) opts.onFound({ part: i, t: tt, hit }); break deep; }
+          if (hit) { found = true; foundHit = hit; cardHits.push({ part: i, t: tt, hit }); if (opts.onFound) opts.onFound({ part: i, t: tt, hit }); break deep; }
         }
       }
     }
@@ -1458,23 +1973,76 @@ async function scanFileNow(file, secs, opts, live) {
     // slow and could turn up a false second episode.)
     if (found && opts.fillsVideo && opts.fillsVideo(foundHit)) { parts = i + 1; break; }
     if (i > 0 && (!found || heardEarly) && !(opts.cancelled && opts.cancelled())) {
-      // A short still moment between two black fades (black → card → black) is a title card even
-      // when its lettering can't be read: a new cartoon starts here.
+      // No visual title card read for this later cartoon (either missed or identified only from dialogue/subtitles):
+      // locate the real episode start (black→card→black sandwich, chapter start, or opening credits right around a
+      // black fade) so splitting cuts at the exact episode boundary, never inside the previous episode.
+      if (!runs) runs = await stillsFor(i).catch(() => null);
+      const bndEst = nextCardAt(wins[i].from + wins[i].len) || wins[i].likely;
+      // 1. A short still moment between two black fades (black → card → black) is a title card even when unreadable.
       const bl = (runs && runs.blacks) || [];
-      const sandwich = bl.find((b1, j) => bl[j + 1] && bl[j + 1].a - b1.b >= 1 && bl[j + 1].a - b1.b <= 5);
-      if (sandwich) texts.push({ part: i, t: Math.round((sandwich.b + 0.5) * 10) / 10, start: sandwich.b, texts: [], boundary: true });
-    }
-    if (i > 0 && !found && !texts.some((x) => x.part === i && x.boundary) && !(opts.cancelled && opts.cancelled())) {
-      const gaps = (runs.blacks || []).filter((b) => b.b - b.a >= 0.4).sort((x, y) => Math.abs(x.b - wins[i].likely) - Math.abs(y.b - wins[i].likely)).slice(0, 3);
-      seek: for (const g of gaps) {
-        for (const dt of [3.5, 6, 9]) {
-          if (opts.cancelled && opts.cancelled()) break seek;
-          const imgs = await frameVariants(file, g.b + dt, false);
-          const text = imgs.length ? await readText(imgs[0]) : '';
-          if (CREDITS.test(text)) { texts.push({ part: i, t: Math.round((g.b + dt) * 10) / 10, start: Math.round(g.b * 10) / 10, texts: [text.slice(0, 300)], boundary: true }); break seek; }
+      const sandwiches = [];
+      for (let j = 0; j + 1 < bl.length; j++) {
+        const dur = bl[j + 1].a - bl[j].b;
+        if (dur >= 1 && dur <= 5) sandwiches.push(bl[j]);
+      }
+      if (sandwiches.length) {
+        sandwiches.sort((x, y) => Math.abs(x.b - bndEst) - Math.abs(y.b - bndEst));
+        const s = sandwiches[0];
+        texts.push({ part: i, t: Math.round((s.b + 0.5) * 10) / 10, start: Math.round(s.b * 10) / 10, texts: [], boundary: true });
+      }
+      // 2. A DVD/BluRay chapter start inside this part's window near the expected split.
+      if (!texts.some((x) => x.part === i && x.boundary) && Array.isArray(opts.chapters) && opts.chapters.length) {
+        const ch = opts.chapters
+          .filter((c) => c.start >= Math.max(30, wins[i].from) && c.start <= wins[i].from + wins[i].len && Math.abs(c.start - bndEst) <= 90)
+          .sort((a, b) => Math.abs(a.start - bndEst) - Math.abs(b.start - bndEst))[0];
+        if (ch) texts.push({ part: i, t: Math.round((ch.start + 1.5) * 10) / 10, start: Math.round(ch.start * 10) / 10, texts: [], boundary: true });
+      }
+      // 3. Opening credits right after a black fade (checking both coarse 2 fps blacks and exact native blackdetect
+      //    for short 0.06–0.4 s black flashes between title card and credits, e.g. card → 0.17 s black → slanted credits).
+      if (!texts.some((x) => x.part === i && x.boundary) && !(opts.cancelled && opts.cancelled())) {
+        let gaps = bl.filter((b) => b.b - b.a >= 0.3);
+        if (!remote && !gaps.some((g) => Math.abs(g.b - bndEst) <= 60)) {
+          const fb = await fineBlacks(file, Math.max(0, bndEst - 75), 150).catch(() => []);
+          gaps = gaps.concat(fb);
+        }
+        gaps.sort((x, y) => (Math.abs(x.b - bndEst) - Math.min(x.b - x.a, 1.5) * 20) - (Math.abs(y.b - bndEst) - Math.min(y.b - y.a, 1.5) * 20));
+        gaps = gaps.slice(0, 4);
+        seek: for (const g of gaps) {
+          for (const dt of [0.6, 3.5, 6, 9]) {
+            if (opts.cancelled && opts.cancelled()) break seek;
+            const cfr = await taking(decodeFrame(file, g.b + dt)).catch(() => null);
+            if (!cfr) continue;
+            const cfast = fastVariants(cfr);
+            const probes = cfast.slice(0, 1);
+            const l0 = cfr._info && cfr._info.layers && cfr._info.layers[0];
+            const lv0 = l0 && levelled(l0, cfr.W, cfr.h);
+            if (lv0 && maskUsable(lv0)) probes.push(pgm(cfr.W, cfr.h, lv0));
+            const om0 = opponentMasks(cfr)[0];
+            const lvo = om0 && levelled(om0.data, cfr.W, cfr.h);
+            if (lvo && maskUsable(lvo)) probes.push(pgm(cfr.W, cfr.h, lvo));
+            const readOut = probes.length ? await readMany(probes, '11').catch(() => []) : [];
+            const hitTxt = readOut.find((t) => CREDITS.test(t));
+            if (hitTxt) {
+              // Pattern B: credits began immediately after a brief black flash (dt <= 1.5 s), and a 1–6.5 s still
+              // ended right before that flash → that still IS the title card (cut starts at prevStill.start!).
+              const prevStill = dt <= 1.5 && Array.isArray(runs)
+                ? runs.filter((r) => r.secs >= 1 && r.secs <= 6.5 && r.start < g.a - 0.8 && (g.a - (r.start + r.secs)) >= -0.6 && (g.a - (r.start + r.secs)) <= 1.5)
+                    .sort((a, b) => Math.abs((a.start + a.secs) - g.a) - Math.abs((b.start + b.secs) - g.a))[0]
+                : null;
+              if (prevStill) {
+                texts.push({ part: i, t: Math.round(prevStill.t * 10) / 10, start: Math.round(prevStill.start * 10) / 10, texts: [hitTxt.slice(0, 300)], boundary: true });
+              } else {
+                const cardT = g.b + (dt <= 1.5 ? 0.6 : 1.5);
+                texts.push({ part: i, t: Math.round(cardT * 10) / 10, start: Math.round(g.b * 10) / 10, texts: [hitTxt.slice(0, 300)], boundary: true });
+              }
+              break seek;
+            }
+          }
         }
       }
     }
+    // (A later cartoon heard clearly, and where it starts found: a cartoon is known to start there; see below.)
+    if (heardEarly) { const b = texts.find((x) => x.part === i && x.boundary); if (b) heardAt.set(i, b.t); }
   }
   // A cartoon listed as much shorter than the time from its card to the next card (or to the end of the video): another
   // one starts in between. SpongeBob's season 5 half-hours often hold three ("Spy Buddies", 11 minutes; "Boat Smarts", 4;
@@ -1485,11 +2053,16 @@ async function scanFileNow(file, secs, opts, live) {
   // (Automatic Deep Scan follow-up skips minutesOf: the normal scan already searched for extra cartoons.)
   if (opts.minutesOf && !(opts.deep && opts.followUp && opts.missedParts && opts.missedParts.size) && !(opts.cancelled && opts.cancelled())) {
     const d = secs || 0, hits = cardHits.slice().sort((a, b) => a.t - b.t);
+    // (A cartoon heard clearly whose start was found ends the one before it as a card would: no third cartoon is looked
+    // for in between unless there's room for one. S06E09's "Krabby Kronicle", heard from its subtitles, sat right where
+    // "Gone"'s 11 minutes end, and the search for another cartoon there read 70-odd frames for 20 s, for nothing.)
+    const heardStarts = [...heardAt.values()];
     let extra = 0;
-    for (let j = 0; j < hits.length && extra < 2 && !(opts.cancelled && opts.cancelled()); j++) {
+    for (let j = 0; j < hits.length && extra < 8 && !(opts.cancelled && opts.cancelled()); j++) {
       const m = opts.minutesOf(hits[j].hit);
       if (!(m > 0)) continue;
-      const len = runSecs(m), next = hits[j + 1] ? hits[j + 1].t : d - 40;
+      const nextCard = hits[j + 1] ? hits[j + 1].t : d - 40, heardNext = heardStarts.filter((t) => t > hits[j].t + 60 && t < nextCard);
+      const len = runSecs(m), next = heardNext.length ? Math.min(...heardNext) : nextCard;
       if (!(next - hits[j].t >= len + 150)) continue;
       const ends = hits[j].t + len;
       if (swept.some((x) => Math.abs(x - ends) <= 25)) continue;
@@ -1497,18 +2070,25 @@ async function scanFileNow(file, secs, opts, live) {
       if (to - from < 20) continue;
       const later = await stills(file, from, to - from).catch(() => null);
       if (!later) continue;
-      const i = parts + extra;
+      // If `ends` falls inside an earlier part's window that never got a visual card (e.g. it missed or only heard),
+      // write into that part's own slot instead of inventing a phantom extra part alongside that part's rejected frames.
+      const missedWin = wins.findIndex((w, wi) => wi > 0 && ends >= w.from && ends <= w.from + w.len && !cardHits.some((h) => h.part === wi) && !heardAt.has(wi));
+      const i = missedWin >= 0 ? missedWin : parts + extra;
       runs = later; curBlacks = later.blacks || []; curQuiet = [];
-      const cands = rankRuns(later, ends).filter((r) => r.rightAfterBlack).slice(0, 6);
-      fadeOrder(later.blacks, ends).slice(0, 3).forEach((b) => [0.9, 2].forEach((dt) => cands.push({ t: b.b + dt, start: b.b, secs: 0, probe: true, rightAfterBlack: true })));
+      const seenAlready = (tt) => texts.some((x) => Math.abs(x.t - tt) < 1.2);
+      const cands = rankRuns(later, ends).filter((r) => r.rightAfterBlack && !seenAlready(r.t)).slice(0, 6);
+      fadeOrder(later.blacks, ends).slice(0, 3).forEach((b) => [0.9, 2].forEach((dt) => { if (!seenAlready(b.b + dt)) cands.push({ t: b.b + dt, start: b.b, secs: 0, probe: true, rightAfterBlack: true }); }));
       let got = null;
       for (const run of cands) {
         if (opts.cancelled && opts.cancelled()) break;
         const hit = await readFrame(run, i, true, true);
-        if (hit) { got = { t: run.t, hit }; break; }
+        if (hit) { got = { part: i, t: run.t, hit }; break; }
       }
-      if (!got) got = await sweep(i, ends);
-      if (got && !hits.some((h) => h.hit.entry === got.hit.entry)) { extra++; hits.splice(j + 1, 0, got); }
+      if (!got) {
+        const sw = await sweep(i, ends);
+        if (sw) got = { part: i, t: sw.t, hit: sw.hit };
+      }
+      if (got && !hits.some((h) => h.hit.entry === got.hit.entry)) { if (missedWin < 0) extra++; hits.splice(j + 1, 0, got); }
     }
     parts += extra;
   }
@@ -1517,4 +2097,4 @@ async function scanFileNow(file, secs, opts, live) {
   return { texts, frames, parts, quickTried, quickHits };
 }
 
-module.exports = { scanFile, prepareStills, stopOcr, stopOcrSoon, readersRunning: () => readers.length, windowsFor, runSecs, partsIn, usualMoment, usualMoments, readText, readMany, ffmpegPath, stills, quietGaps, frameVariants, letteringLayers, levelled, OCR_READERS };
+module.exports = { retyped, scanFile, prepareStills, stopOcr, stopOcrSoon, readersRunning: () => readers.length, windowsFor, runSecs, partsIn, usualMoment, usualMoments, readText, readMany, ffmpegPath, stills, quietGaps, frameVariants, letteringLayers, levelled, opponentMasks, localContrastMask, erodeInk, opponentUnion, polarUnwrap, turned, shearedY, CREDITS, OCR_READERS };

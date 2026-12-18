@@ -2,8 +2,9 @@
 // is) and its small English voice model, for the Windows build. Both come from their official homes:
 //   - the engine: the whisper.cpp project's own GitHub release b5454 (the build of version 1.9.5, made by
 //     the project's GitHub Actions), file whisper-bin-x64.zip;
-//   - the model: ggml-base.en-q5_1.bin from the project author's Hugging Face page (ggerganov/whisper.cpp),
-//     at a fixed revision.
+//   - the model: ggml-base.en-q8_0.bin from the project author's Hugging Face page (ggerganov/whisper.cpp),
+//     at a fixed revision. (The same model as ggml-base.en-q5_1.bin, which Shelf shipped until 2.16: packed less
+//     tightly, 22 MB bigger, and quicker to run.)
 // Every file is refused unless it's byte-for-byte the one checked when this version was chosen (SHA-256,
 // matching GitHub's and Hugging Face's own records; the engine was also scanned by Windows Defender).
 // Puts what Shelf needs in build/bin/whisper/. Run with: node scripts/get-whisper.js
@@ -33,9 +34,9 @@ const FILES = {
   'ggml-cpu-sse42.dll': 'f060318772c4c2dbac312bbfff6ea700b85dbc502bb38585a7186d06d549301a',
   'ggml-cpu-x64.dll': '4b4b05caba40d4309b5d710ef74c59ba190516b8489f27bdb1ba11ae33c6e9d3'
 };
-const MODEL = 'ggml-base.en-q5_1.bin';
+const MODEL = 'ggml-base.en-q8_0.bin';
 const MODEL_URL = 'https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/' + MODEL;
-const MODEL_SHA256 = '4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd2f';
+const MODEL_SHA256 = 'a4d4a0768075e13cfd7e19df3ae2dbc4a68d37d36a7dad45e8410c9a34f8c87e';
 const OUT = path.join(__dirname, '..', 'build', 'bin', 'whisper');
 
 const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');

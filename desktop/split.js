@@ -135,16 +135,42 @@ async function cutBefore(file, cardT) {
   return { at: Math.round(at * 1000) / 1000, gapAt: Math.round(target * 100) / 100, why, off: Math.round(Math.abs(at - target) * 10) / 10 };
 }
 
-/** No title card to go by: the quiet moment nearest an estimated time (from episode lengths). */
+/** No title card to go by: the cleanest episode break nearest an estimated time (from episode lengths). */
 async function cutNear(file, est) {
   const q = await quietAndKeys(file, Math.max(0, est - 75), est + 75);
-  const gaps = q.black.map((g) => Object.assign({ kind: 'black' }, g)).concat(q.silence.map((g) => Object.assign({ kind: 'silence' }, g)));
-  gaps.sort((x, y) => Math.abs((x.a + x.b) / 2 - est) - Math.abs((y.a + y.b) / 2 - est));
+  // Strongly prefer black + silence > black > long silence (>= 0.7 s) > short speech pause,
+  // so a brief dialogue pause inside Part 1 never beats a real black screen break 20 s away.
+  const gaps = [];
+  const usedSil = new Set();
+  for (const b of q.black) {
+    const si = q.silence.findIndex((s) => s.a <= b.b + 2.5 && s.b >= b.a - 2.5);
+    if (si >= 0) {
+      usedSil.add(si);
+      const s = q.silence[si];
+      gaps.push({ kind: 'black + silence', tier: 0, a: Math.min(b.a, s.a), b: Math.max(b.b, s.b) });
+    } else {
+      gaps.push({ kind: 'black', tier: 1, a: b.a, b: b.b });
+    }
+  }
+  q.silence.forEach((s, idx) => {
+    if (usedSil.has(idx)) return;
+    gaps.push({ kind: 'silence', tier: s.b - s.a >= 0.7 ? 2 : 3, a: s.a, b: s.b });
+  });
+  const rank = (g) => Math.abs((g.a + g.b) / 2 - est) - Math.min(g.b - g.a, 2) * 15;
+  gaps.sort((x, y) => x.tier - y.tier || rank(x) - rank(y));
   const gap = gaps[0] || null;
   const target = gap ? gap.b : est;
-  const near = q.keys.slice().sort((x, y) => Math.abs(x - target) - Math.abs(y - target))[0];
-  const at = near != null ? near : target;
-  return { at: Math.round(at * 1000) / 1000, gapAt: Math.round(target * 100) / 100, why: gap ? gap.kind : 'estimate', off: Math.round(Math.abs(at - target) * 10) / 10 };
+  let at = null, exact = false;
+  if (gap) {
+    const inGap = q.keys.filter((k) => k >= gap.a - 0.05 && k <= gap.b + 0.7);
+    if (inGap.length) at = inGap[inGap.length - 1];
+  }
+  if (at == null) {
+    const near = q.keys.slice().sort((x, y) => Math.abs(x - target) - Math.abs(y - target))[0];
+    if (near != null && Math.abs(near - target) <= 1.5) at = near;
+    else { at = target; exact = true; }
+  }
+  return { at: Math.round(at * 1000) / 1000, gapAt: Math.round(target * 100) / 100, why: gap ? gap.kind : 'estimate', off: Math.round(Math.abs(at - target) * 10) / 10, exact };
 }
 
 /**
