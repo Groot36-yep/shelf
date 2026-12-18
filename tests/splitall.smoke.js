@@ -80,6 +80,14 @@ function fakeHalfHour(file, secs, gap) {
   console.log('  ✓ Split by Hand… opens Check Episodes in Split Into Files');
 
   // 3. Split All on the show's heading: the two left, one question for both.
+  // (One of them as after listening: its first cartoon's "card" is the moment its words were heard, 15:00 into the
+  // video, not where a title card was read. The break isn't looked for 11 minutes after that.)
+  await win.evaluate(() => {
+    const v = window.Shelf.items().find((i) => i.name === 'SpongeBob.S01E10-E11.mkv');
+    const e = v.episode.entries[0];
+    v.cards = [{ part: 0, t: 900, start: 0, texts: [], heard: { name: e.name, key: e.season + 'x' + e.number, quote: '', words: ['a', 'b', 'c'], score: 30, margin: 4, titled: true, alts: [] } }];
+    v.cardParts = 2;
+  });
   const before = await app.evaluate(() => global.__prompts.length);
   const label = await win.textContent('.shelf-split');
   assert.strictEqual(label, 'Split All (2)', label);
@@ -87,6 +95,8 @@ function fakeHalfHour(file, secs, gap) {
   for (let i = 0; i < 200 && !(await state()).every((x) => x.split); i++) await sleep(250);
   s = await state();
   assert.ok(s.every((x) => x.split && x.split.length === 2), JSON.stringify(s));
+  const heardCut = +s.find((x) => x.n === 'SpongeBob.S01E10-E11.mkv').split[0].split('-')[1];
+  assert.ok(Math.abs(heardCut - 651) <= 3, 'cut at the break, not by when the first cartoon was heard: ' + heardCut);
   const asked = await app.evaluate((e, b) => global.__prompts.slice(b), before);
   assert.strictEqual(asked.length, 1, 'one question for all of them: ' + JSON.stringify(asked));
   assert.ok(/these 2 videos/.test(asked[0].title) && asked[0].files.length === 2, JSON.stringify(asked[0]));

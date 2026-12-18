@@ -75,6 +75,12 @@ async function check(name, fn) { await fn(); passed++; console.log('  ✓ ' + na
     assert.strictEqual(pieces.length, 2);
     assert.ok(pieces.every((p) => fs.existsSync(p)), 'writePieces created files in % folder');
   });
+  await check('cutNear prefers a black break over a closer short silence pause', async () => {
+    // `black` has a dialogue pause (silence) at 40..40.6 s (only 4.4 s from est=45) and a real black break at 66.5..67.5 s (22 s away).
+    const c = await split.cutNear(black, 45);
+    assert.strictEqual(c.why, 'black', 'picks real black break over closer silence: ' + JSON.stringify(c));
+    assert.ok(c.at >= 66.4 && c.at <= 67.8, 'cut lands at the black break (~67.5 s), not the 40.6 s pause: ' + JSON.stringify(c));
+  });
   fs.rmSync(tmp, { recursive: true, force: true });
   console.log(passed + ' split checks passed');
 })().catch((e) => { console.error('FAIL', e.message); process.exit(1); });

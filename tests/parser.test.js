@@ -332,6 +332,175 @@ check('safeName neutralizes Windows reserved device names including dotted and s
   assert.strictEqual(P.safeName('COM¹.txt'), '_COM¹.txt');
   assert.strictEqual(P.safeName('Control'), 'Control');
 });
+check('Convert Videos trailing encoder tags like (HEVC) or (H.264 720p) still strip trailing -ReleaseGroup', () => {
+  const a = P.parseFilename('SpongeBob SquarePants (1999) - S00E04 - Ugh [WEBDL-1080p][EAC3 2.0][h264]-RCVR (HEVC).mkv');
+  assert.strictEqual(a.episodeTitle, 'Ugh');
+  const b = P.parseFilename('SpongeBob SquarePants (1999) - S00E02 - Party Pooper Pants [WEBDL-1080p][AAC 2.0][x264]-AndreMor (HEVC).mkv');
+  assert.strictEqual(b.episodeTitle, 'Party Pooper Pants');
+  const c = P.parseFilename('Show - S01E03 - Pilot [1080p]-GRP (H.264 720p).mp4');
+  assert.strictEqual(c.episodeTitle, 'Pilot');
+});
+check('2-3 character episode titles ("13", "Ugh", "Fly") match standalone tokens without substring false positives', () => {
+  const eps = [
+    { season: 1, number: 13, name: '13' },
+    { season: 1, number: 14, name: 'Fright Night' },
+    { season: 3, number: 10, name: 'Fly' },
+    { season: 3, number: 36, name: 'Ugh' }
+  ];
+  assert.strictEqual(P.matchCardText(['13', '13'], eps).entry.name, '13');
+  assert.strictEqual(P.matchCardText(['13'], eps).entry.name, '13');
+  assert.strictEqual(P.matchCardText(['Ugh'], eps).entry.name, 'Ugh');
+  assert.strictEqual(P.matchCardText(['Fly'], eps).entry.name, 'Fly');
+  // Never match as substring inside longer words or numbers or noisy lines
+  assert.strictEqual(P.matchCardText(['Episode 130 Preview'], eps), null);
+  assert.strictEqual(P.matchCardText(['Laugh out loud'], eps), null);
+  assert.strictEqual(P.matchCardText(['Butterfly garden'], eps), null);
+});
+check('OCR-joined adjacent title words ("GARAGESALE", "BITTERREUNIONS") still match', () => {
+  const eps = [
+    { season: 1, number: 4, name: 'Attack of the Killer Garage Sale' },
+    { season: 1, number: 7, name: 'Bitter Reunions' },
+    { season: 1, number: 8, name: 'Prisoners of Love' }
+  ];
+  assert.strictEqual(P.matchCardText(['ATTACK KILLER GARAGESALE'], eps).entry.name, 'Attack of the Killer Garage Sale');
+  assert.strictEqual(P.matchCardText(['BITTERREUNIONS'], eps).entry.name, 'Bitter Reunions');
+});
+check('S00 (Specials) files do not constrain card or heard matches to Season 0/1 extras', () => {
+  const list = [
+    { season: 0, number: 4, name: 'Behind the Scenes Extra', runtime: 5 },
+    { season: 5, number: 1, name: 'Friend or Foe', runtime: 22 }
+  ];
+  const parsed = P.parseFilename('SpongeBob SquarePants (1999) - S00E08 - Friend or Foe [WEBDL-1080p]-AndreMor (HEVC).mkv');
+  const r = P.resolveEpisode(parsed, list, { show: 'SpongeBob SquarePants', file: { minutes: 22, parts: 1, cards: [{ part: 0, t: 155, texts: ['Friend or Foe'] }] } });
+  assert.strictEqual(r.season, 5);
+  assert.strictEqual(r.number, 1);
+  assert.strictEqual(r.how, 'card');
+  // Heard match for a Season 5 special inside an S00 file also resolves cleanly instead of being dropped by Season 0/1 filter.
+  const r2 = P.resolveEpisode(P.parseFilename('SpongeBob SquarePants (1999) - S00E08.mkv'), list, {
+    show: 'SpongeBob SquarePants',
+    file: { minutes: 22, parts: 1, cards: [{ part: 0, t: 30, texts: [], heard: { key: '5x1', score: 15, margin: 4 } }] }
+  });
+  assert.strictEqual(r2.season, 5);
+  assert.strictEqual(r2.number, 1);
+  assert.strictEqual(r2.how, 'heard');
+});
+check('boundarySpot returns only verified boundaries and unplaced marks heard episodes without one', () => {
+  const cards = [
+    { part: 0, t: 45, texts: ['Sleepy Time'] },
+    { part: 1, t: 678, texts: ['random noise'] },
+    { part: 1, t: 862, texts: [], heard: { key: '1x31', score: 15, margin: 4 } }
+  ];
+  assert.strictEqual(P.boundarySpot(cards, 1), null, 'random non-boundary OCR frame is not a verified boundary');
+  const rUnplaced = P.resolveEpisode(P.parseFilename('SpongeBob SquarePants S01E30E31.mkv'), SB, { segmented: true, file: { minutes: 24, parts: 2, cards } });
+  assert.strictEqual(rUnplaced.entries[1].unplaced, true, 'heard part 1 without boundary is marked unplaced');
+
+  const withBnd = cards.concat([{ part: 1, t: 698.5, start: 697.5, texts: ['written by'], boundary: true }]);
+  assert.deepStrictEqual(P.boundarySpot(withBnd, 1), { t: 698.5, start: 697.5 });
+  const rPlaced = P.resolveEpisode(P.parseFilename('SpongeBob SquarePants S01E30E31.mkv'), SB, { segmented: true, file: { minutes: 24, parts: 2, cards: withBnd } });
+  assert.strictEqual(rPlaced.entries[1].card, 698.5);
+  assert.strictEqual(rPlaced.entries[1].unplaced, undefined, 'verified boundary clears unplaced');
+});
+check('single noisy symbol reading ("¥. 2 La gone") does not false-match 4-letter 1-word title "Gone"', () => {
+  const eps = [{ season: 6, number: 3, name: 'Gone' }, { season: 5, number: 14, name: 'Night Light' }];
+  assert.strictEqual(P.matchCardText(['J i [1] Wi', '¥. 2 La gone'], eps), null, 'symbol-heavy 1-off reading must not match 4-letter 1-word title');
+  assert.strictEqual(P.matchCardText(['GONE'], eps).entry.name, 'Gone', 'clean standalone reading still matches');
+  assert.strictEqual(P.matchCardText(['La gone', 'gone!'], eps).entry.name, 'Gone', '2+ distinct readings still match');
+});
+check('zero-word symbol soup does not match near episodes and impossible <3 min card collisions drop the weak phantom', () => {
+  const eps = [
+    { season: 5, number: 3, name: 'Boat Smarts', aired: '2007-07-23', runtime: 4 },
+    { season: 5, number: 13, name: 'The Original Fry Cook', aired: '2007-07-30', runtime: 11 },
+    { season: 5, number: 14, name: 'Night Light', aired: '2007-07-30', runtime: 11 }
+  ];
+  assert.strictEqual(P.matchCardText(['J 7 3g', 'boo. tr — T— Zr ——— a —'], eps, eps), null, 'symbol-soup zero-word text must not match Boat Smarts');
+  // Even if two separate part slots produce detections 84 s apart (e.g. a real 11-min card at 707 s and a weak match at 791.6 s),
+  // the impossible collision drops the weak phantom instead of creating a 1:23 fragment.
+  const cards = [
+    { part: 0, t: 46, texts: ['The Original Fry Cook'] },
+    { part: 1, t: 791.6, texts: ['Boar Sma'] },
+    { part: 2, t: 707, texts: ['NIGHT LIGHT'] }
+  ];
+  const r = P.resolveEpisode(P.parseFilename('SpongeBob SquarePants S05E03E04.mkv'), eps, { segmented: true, file: { minutes: 23.4, parts: 2, cards } });
+  assert.deepStrictEqual(r.entries.map((e) => e.name), ['The Original Fry Cook', 'Night Light']);
+  assert.strictEqual(r.needsSplit, undefined);
+});
+
+// ---- One special cut into two files ("Truth or Square", 52 minutes, as S06E23 and S06E24) ----
+{
+  const list = [
+    { season: 6, number: 22, name: 'Porous Pockets', runtime: 11 }, { season: 6, number: 23, name: 'Krusty Krushers', runtime: 11 },
+    { season: 6, number: 24, name: 'The Card', runtime: 11 }, { season: 7, number: 9, name: 'Truth or Square', runtime: 52 }
+  ];
+  const card = { season: 7, number: 9, name: 'Truth or Square', how: 'card', sure: false, entries: [{ season: 7, number: 9, name: 'Truth or Square', card: 47.3 }] };
+  const byName = (n) => ({ season: 6, number: n, name: 'x', how: 'number', sure: false, entries: [{ season: 6, number: n, name: 'x', card: null }] });
+  const file = (n, minutes, r, more) => Object.assign({ parsed: { season: 6, episode: n, episodeEnd: null, episodeTitle: '' }, minutes, looked: true, r }, more);
+  const halves = (files) => P.findOtherHalves(files, list).map((r) => (r ? r.name : null));
+  const parts = (files) => P.partsOf(files, list);
+
+  check('the half of a special without the title card is found next to the half with it, and asked about', () => {
+    const r = P.findOtherHalves([file(22, 23.4, byName(22)), file(23, 24.03, byName(23)), file(24, 23.35, card)], list);
+    assert.deepStrictEqual(r.map((x) => !!x), [false, true, false]);
+    assert.strictEqual(r[1].season + 'x' + r[1].number, '7x9');
+    assert.strictEqual(r[1].how, 'half');
+    assert.strictEqual(r[1].sure, false);
+    assert.ok(/first half/.test(r[1].note), r[1].note);
+  });
+  check('no other half is guessed when anything about it doesn’t fit', () => {
+    const b = file(23, 24.03, byName(23)), a = file(24, 23.35, card);
+    assert.deepStrictEqual(halves([file(21, 24.03, byName(21)), a]), [null, null], 'not next to it');
+    assert.deepStrictEqual(halves([file(23, 11, byName(23)), a]), [null, null], 'too short to be the rest');
+    assert.deepStrictEqual(halves([file(23, 50, byName(23)), a]), [null, null], 'too long to be the rest');
+    assert.deepStrictEqual(halves([b, file(24, 47, card)]), [null, null], 'the special is whole already');
+    assert.deepStrictEqual(halves([b, a, file(25, 24, byName(25))]), [null, null, null], 'either neighbour could be it');
+    assert.deepStrictEqual(halves([file(23, 24.03, byName(23), { looked: false }), a]), [null, null], 'its title cards weren’t looked for');
+    assert.deepStrictEqual(halves([file(23, 24.03, Object.assign(byName(23), { how: 'card' })), a]), [null, null], 'it has a card of its own');
+    assert.deepStrictEqual(halves([file(23, 24.03, Object.assign(byName(23), { sure: true })), a]), [null, null], 'its name settled it');
+    assert.deepStrictEqual(halves([b, a, file(30, 24, card)]), [null, null, null], 'another file is already part of it');
+  });
+  check('the two halves are pt1 and pt2; copies of one episode aren’t', () => {
+    assert.deepStrictEqual(parts([file(24, 23.35, card), file(23, 24.03, card)]), ['pt2', 'pt1']);
+    assert.deepStrictEqual(parts([file(23, 47, card), file(24, 47, card)]), ['', ''], 'two whole copies');
+    assert.deepStrictEqual(parts([file(24, 24, card), file(24, 24, card)]), ['', ''], 'the same number twice');
+    assert.deepStrictEqual(parts([file(23, 24, card), file(24, 23.4, card), file(25, 23.4, card)]), ['', '', ''], 'more than the whole episode');
+    assert.deepStrictEqual(parts([file(23, 24, card, { split: true }), file(24, 23.4, card)]), ['', '']);
+  });
+  check('halves get different names, which read back as halves and never as duplicates', () => {
+    const m = { type: 'episode', show: 'SpongeBob SquarePants', season: 7, episode: 9, episodeTitle: 'Truth or Square' };
+    const p = P.parseFilename('SpongeBob SquarePants S06E23.mkv');
+    const n1 = P.plexName(p, Object.assign({ part: 'pt1' }, m), { quality: '1080p' }).file, n2 = P.plexName(p, Object.assign({ part: 'pt2' }, m), {}).file;
+    assert.strictEqual(n1, 'SpongeBob SquarePants - S07E09 - Truth or Square - pt1.mkv');
+    assert.strictEqual(P.plexName(P.parseFilename('a S06E23.en.srt'), Object.assign({ part: 'pt1' }, m), {}).file, 'SpongeBob SquarePants - S07E09 - Truth or Square - pt1.en.srt');
+    assert.strictEqual(P.parseFilename(n1).part, 'pt1');
+    assert.strictEqual(P.plexName(P.parseFilename(n2), m, {}).file, n2, 'renaming it again keeps the part');
+    const F = (n) => ({ remote: n, name: n, relPath: 'TV Shows/SpongeBob SquarePants/Season 07/' + n, size: 1 });
+    assert.strictEqual(P.findDuplicates([F(n1), F(n2)]).length, 0);
+    assert.strictEqual(P.findDuplicates([F(n1), F(n1.replace('.mkv', '.mp4'))]).length, 1, 'a half copied twice still is');
+    assert.strictEqual(P.plexName(P.parseFilename('X - S01E01 - The Siege - pt1.mkv'), { type: 'episode', show: 'X', season: 1, episode: 1, episodeTitle: 'The Siege (1)' }, {}).file, 'X - S01E01 - The Siege (1).mkv');
+  });
+}
+
+check('a piece of a special from the season next door, its card read clearly, is sure (S06E24, "Truth or Square")', () => {
+  const list = [{ season: 6, number: 24, name: 'The Card', runtime: 11 }, { season: 6, number: 23, name: 'Krusty Krushers', runtime: 11 }, { season: 7, number: 9, name: 'Truth or Square', runtime: 52 }, { season: 7, number: 10, name: 'Model Sponge', runtime: 11 }];
+  const p = P.parseFilename('SpongeBob SquarePants S06E24.mkv');
+  const r = P.resolveEpisode(p, list, { mode: 'segments', sure: true, show: 'SpongeBob SquarePants', file: { minutes: 23.35, parts: 2, cards: [{ part: 0, t: 47.3, texts: ['TRUTH SQULRE'] }] } });
+  assert.strictEqual(r.season + 'x' + r.number, '7x9');
+  assert.strictEqual(r.sure, true, r.note);
+  // ...not a rough reading, nor a card of an ordinary episode from another season
+  const r2 = P.resolveEpisode(p, list, { mode: 'segments', sure: true, show: 'SpongeBob SquarePants', file: { minutes: 23.35, parts: 2, cards: [{ part: 0, t: 47.3, texts: ['MODEL SPONGE'] }] } });
+  assert.strictEqual(r2.sure, false);
+});
+
+check('one word read two ways is not two words of a title ("GARY iN LoVE" + "Gay" is not "Wary Gary")', () => {
+  const eps = [{ season: 7, number: 14, name: 'Gary in Love' }, { season: 15, number: 11, name: 'Wary Gary' }, { season: 5, number: 14, name: 'Night Light' }];
+  // S07v2 "(9)": a new reading of the card ("Gay Lo\L") made the season-15 title sure, over the one on screen.
+  assert.strictEqual(P.matchCardText(['GARY iN Lo\\E', 'Gay Lo\\L'], eps).entry.name, 'Gary in Love');
+  assert.strictEqual(P.matchCardText(['GARY', 'GAY'], eps), null);
+  assert.strictEqual(P.matchCardText(['GARY iN Lo\\E'], eps.slice(1)), null, '"GARY" stands for Gary, not also for "Wary"');
+  // ...while the title read whole, or a word in each of two versions, still is
+  assert.strictEqual(P.matchCardText(['WARY GARY'], eps).entry.name, 'Wary Gary');
+  assert.strictEqual(P.matchCardText(['WARY', 'GARY'], eps).entry.name, 'Wary Gary');
+  assert.strictEqual(P.matchCardText(['NIGHT', 'LIGHT'], eps).entry.name, 'Night Light');
+});
 
 console.log(`${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

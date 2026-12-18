@@ -719,7 +719,15 @@
     for (var i = 1; i < n; i++) {
       acc += (st.parts[i - 1].entry && st.parts[i - 1].entry.runtime) || 11;
       var e = st.parts[i].entry, card = e && st.cards.filter(function (c) { return c.key === keyOf(e); })[0];
-      hints.push(card ? { card: card.start != null ? card.start : card.t } : { est: st.secs * acc / total });
+      var hasCard = card && !card.guess && !card.unplaced && (!card.heard || card.boundary);
+      if (hasCard) {
+        hints.push({ card: card.start != null ? card.start : card.t });
+      } else {
+        var pe = st.parts[i - 1].entry, pc = pe && st.cards.filter(function (c) { return c.key === keyOf(pe); })[0];
+        var pLen = pe && pe.runtime ? (pe.runtime % 15 === 0 ? pe.runtime * 0.75 : pe.runtime) * 60 : null;
+        var est = pc && !pc.guess && !pc.unplaced && (!pc.heard || pc.boundary) && pLen && pc.t + pLen < st.secs - 45 ? pc.t + pLen : st.secs * acc / total;
+        hints.push({ est: est });
+      }
     }
     st.cuts = hints.map(function (h) { return h.card != null ? Math.max(1, h.card - 2) : h.est; });
     st.cuts.sort(function (a, b) { return a - b; });
@@ -1155,7 +1163,7 @@
           ])
         ]));
       } else if (e) {
-        row.push(el('p', { class: 'ed-how' + (e.how === 'manual' ? ' manual' : ''), text: e.how === 'title' ? 'From the episode title in the file name.' : e.how === 'manual' ? 'You chose this.' : e.how === 'halfhour' ? 'Worked out from the half-hour number in the file name.' : e.how === 'length' ? 'From the video’s length. Check it in the video.' : 'From the episode number in the file name. Check it in the video.' }));
+        row.push(el('p', { class: 'ed-how' + (e.how === 'manual' ? ' manual' : ''), text: e.how === 'title' ? 'From the episode title in the file name.' : e.how === 'manual' ? 'You chose this.' : e.how === 'halfhour' ? 'Worked out from the half-hour number in the file name.' : e.how === 'half' ? 'The file next to it has this episode’s title card, and only part of the episode. Check it in the video.' : e.how === 'length' ? 'From the video’s length. Check it in the video.' : 'From the episode number in the file name. Check it in the video.' }));
       }
       var partEl = el('div', { class: 'ed-part' + (split && it.i === partAt(st.t) ? ' is-cur' : '') + (it.fresh ? ' is-new' : ''), 'data-part': it.i % 2 }, row);
       if (grip) dragOrder(partEl, grip, it.i);
