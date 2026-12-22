@@ -37,7 +37,8 @@ async function start(user) {
   }
   function stopNow() {
     if (proc) { proc.kill(); proc.stderr.destroy(); proc = null; }
-    try { execFileSync('pkill', ['-f', 'sshd: ' + user], { stdio: 'ignore' }); } catch (e) { /* none open */ } // open connections too
+    // Open connections too (their process is called "sshd: name", or "sshd-session: name" since OpenSSH 9.8).
+    try { execFileSync('pkill', ['-f', '^sshd[a-z-]*: ' + user], { stdio: 'ignore' }); } catch (e) { /* none open */ }
   }
   s.stop = () => { stopNow(); fs.rmSync(tmp, { recursive: true, force: true }); fs.rmSync(media, { recursive: true, force: true }); };
   // The server "was reinstalled": a new host key.
