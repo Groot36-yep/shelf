@@ -866,6 +866,8 @@ async function convert(file, opts, onProgress) {
   }
   await fsp.mkdir(path.dirname(out), { recursive: true });
   out = await freeName(out);
+  // (How big it will be isn't known yet; with less room than half the original there's no point in starting.)
+  await require('./space').need(path.dirname(out), (await fsp.stat(file)).size / 2);
   const tmp = path.join(path.dirname(out), '.shelf-converting-' + crypto.randomBytes(4).toString('hex') + path.extname(out));
   // A Matroska file's cover, saved so the copy can have it as a cover again.
   let coverDir = null, covers = [];

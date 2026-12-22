@@ -2,7 +2,6 @@
 // "Forget" forgets, keys are never stored, and an id in the folder name skips the search.
 // Run with: node tests/remember.test.js   (the services are faked: nothing goes online)
 const assert = require('assert');
-const path = require('path');
 const R = require('../app/js/remember.js').ShelfRemember;
 
 let pass = 0, fail = 0;

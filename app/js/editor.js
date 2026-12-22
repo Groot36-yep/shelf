@@ -104,7 +104,7 @@
     // Place it next to the button, inside the window it belongs to.
     var a = anchor.getBoundingClientRect(), h = host.getBoundingClientRect();
     var W = 420, H = 460;
-    var hostW = host === document.body ? window.innerWidth : h.width, hostH = host === document.body ? window.innerHeight : h.height;
+    var hostW = host === document.body ? window.innerWidth : h.width;
     var left = clamp(a.left - h.left + (host.scrollLeft || 0) - 40, 8, hostW - W - 8);
     var top = a.bottom - h.top + (host.scrollTop || 0) + 6;
     if (a.bottom + H + 12 > window.innerHeight) top = Math.max(8, a.top - h.top + (host.scrollTop || 0) - H - 6);
@@ -365,7 +365,6 @@
       img.src = 'shelf-media://f/' + st.token + '?t=' + t.toFixed(3) + '&w=960&slot=exact';
     }, 110);
   }
-  function now() { return st ? (st.playable && !seeking && pendingSeek == null ? video.currentTime : st.t) : 0; }
   function loop() {
     if (!st) return;
     if (st.playable && !video.paused) {
@@ -512,7 +511,7 @@
       ticks.replaceChildren.apply(ticks, tk);
     }
     // The episode lane, and the parts on the overview.
-    var b = bounds(), split = st.mode === 'split', lane = [], ov = [], cur = partAt(st.t);
+    var b = bounds(), split = st.mode === 'split', lane = [], cur = partAt(st.t);
     for (var i = 0; i < b.length - 1; i++) {
       var e = split ? st.parts[i] && st.parts[i].entry : null;
       var label = split
@@ -523,7 +522,7 @@
     }
     $('edParts').replaceChildren.apply($('edParts'), lane);
     // Marks: quiet gaps, title cards, cuts
-    var mk = [], om = [];
+    var mk = [];
     st.gaps.forEach(function (g) {
       if (g.b < v.a || g.a > v.b) return;
       mk.push(el('div', { class: 'ed-gap ' + g.kind, title: (g.kind === 'black' ? 'Black screen ' : 'Silence ') + fmt(g.a) + ' – ' + fmt(g.b), style: 'left:' + X(g.a) + '%;width:' + Math.max(0.2, (g.b - g.a) / span * 100) + '%' }));

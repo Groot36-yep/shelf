@@ -522,6 +522,7 @@ function setup(ctx, api) {
     const files = jobs.reduce((n, j) => n + j.files.length, 0), bytes = jobs.reduce((n, j) => n + j.files.reduce((m, f) => m + f.size, 0), 0);
     let free = null;
     if (direction === 'up' && jobs.length) free = await withSession((s) => s.free(jobs[0].dest)).catch(() => null);
+    else if (jobs.length) free = await require('./space').freeAt(jobs[0].dest);
     return { id, direction, items: jobs.length, files, folders: jobs.reduce((n, j) => n + (j.isDir ? 1 : 0), 0), bytes, conflicts: r.conflicts, same: r.same, names: r.names, free,
       blocked: jobs.filter((j) => j.blocked).map((j) => j.blocked).slice(0, 3) };
   });
@@ -750,6 +751,7 @@ function setup(ctx, api) {
             const hasMore = wi < waiting.length;
             const opts = {
               verify: verifyOn(), stopped: () => !!job.stop, later: job.direction === 'up' && hasMore,
+              onHealth: (on) => { job.phase = on ? 'health' : 'copy'; emit(); },
               onBytes: (n) => { job.cur += n; tick(); },
               onCheck: () => { job.phase = 'check'; emit(); }
             };
@@ -827,6 +829,14 @@ function setup(ctx, api) {
       if (sameFile(f, { size: there.size, mtime: there.mtime })) { f.state = 'skipped'; return; }
       throw problem('EXISTS', 'A file with this name showed up on the server meanwhile, so it was left alone.');
     }
+    // A broken video isn't copied to the server (Try Again copies it as it is).
+    if (ctx.beforeSending && !f.unchecked && (cfg() || {}).options?.check !== false) {
+      if (o.onHealth) o.onHealth(true);
+      const held = await ctx.beforeSending(f.src);
+      if (o.onHealth) o.onHealth(false);
+      if (held) { f.held = true; throw problem('BROKEN', 'This video looks broken: ' + held + '. Try Again copies it anyway.'); }
+      if (o.stopped && o.stopped()) throw problem('STOPPED', 'Stopped');
+    }
     if (o.slot && o.slot.alive) {
       await pool._call(o.slot, { op: 'upFile', local: f.src, remote: f.dst, verify: o.verify, replace: !!f.replace, mtime: f.mtime }, o.onBytes);
       return null;
@@ -892,7 +902,7 @@ function setup(ctx, api) {
       if (job.state === 'paused') { job.state = 'waiting'; kick(); }
     } else if (what === 'retry') {
       if (job.state === 'failed' || job.state === 'paused') {
-        job.files.forEach((f) => { if (f.state === 'failed' && !/where (this|the) (file|folder) would go/.test(f.error || '')) { f.state = 'waiting'; f.error = ''; } });
+        job.files.forEach((f) => { if (f.state === 'failed' && !/where (this|the) (file|folder) would go/.test(f.error || '')) { f.state = 'waiting'; f.error = ''; if (f.held) f.unchecked = true; } });
         if (job.files.some((f) => f.state === 'waiting')) { job.state = 'waiting'; kick(); }
       }
     } else if (what === 'cancel') {

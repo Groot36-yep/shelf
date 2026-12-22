@@ -21,7 +21,7 @@ const REMOTE = '/srv/disk1/TV/Spongebob/Season 5/SpongeBob.SquarePants.S05E03.72
 const S5 = require('./fixtures/sb-titles-s3-s7.json').filter((e) => e[0] === 5);
 
 (async () => {
-  if (!fs.existsSync(LOCAL)) { console.log('skipped: no SpongeBob S05E03 at ' + LOCAL + ' (set SB_FILE)'); process.exit(0); }
+  if (!fs.existsSync(LOCAL)) { console.log('skipped: needs SpongeBob S05E03 at ' + LOCAL + ' (set SB_FILE)'); process.exit(77); }
   const net = process.env.NET ? { mbps: +process.env.NET.split(' ')[0], ms: +(process.env.NET.split(' ')[1] || 0) } : null;
   const srv = await fake.start({ real: { [REMOTE]: LOCAL }, net });
   const tmpBefore = new Set(fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('shelf-scan-')));
@@ -60,7 +60,7 @@ const S5 = require('./fixtures/sb-titles-s3-s7.json').filter((e) => e[0] === 5);
   // Fix My Plex Library lists the server's files (the SpongeBob half-hour among them).
   await win.evaluate(() => window.ShelfSend.refresh());
   await win.waitForSelector('#fixLibBtn:not([hidden])', { state: 'attached', timeout: 5000 });
-  await win.click('#menuBtn'); await win.click('#fixLibBtn');
+  await win.click('#toolsBtn'); await win.click('#fixLibBtn');
   await win.waitForSelector('#fixPickSheet[open]', { timeout: 15000 }).then(() => win.click('#fpGo'), () => {}); // which shows: all
   const sb = () => win.evaluate(() => window.Shelf.items().find((i) => /S05E03.*\.mkv$/.test(i.name)) || null);
   for (let i = 0; i < 80; i++) { const it = await sb(); if (it && !['pending', 'matching'].includes(it.status)) break; await sleep(250); }

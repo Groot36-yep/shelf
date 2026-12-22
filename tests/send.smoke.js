@@ -12,12 +12,14 @@ const crypto = require('crypto');
 const { _electron: electron } = require(process.env.PLAYWRIGHT || 'playwright');
 const sshd = require('./sshd');
 
-if (!sshd.available()) { console.log('send smoke test skipped (needs Linux, root and sshd)'); process.exit(0); }
+if (!sshd.available()) { console.log('send smoke test skipped (needs Linux, root and sshd)'); process.exit(77); }
 
 const ROOT = path.join(__dirname, '..');
 const H = { 'access-control-allow-origin': '*', 'content-type': 'application/json' };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const shot = (page, name) => (process.env.SHOTS ? page.screenshot({ path: path.join(process.env.SHOTS, name + '.png') }) : null);
+// A real, playable video: Shelf checks videos before they go.
+const clip = (f, secs) => require('child_process').execFileSync(require('ffmpeg-static'), ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=24:d=' + secs, '-f', 'lavfi', '-i', 'sine=d=' + secs, '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '48', '-b:v', '3M', '-c:a', 'aac', f]);
 const sha = (f) => crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex');
 async function until(fn, ms, what) {
   const end = Date.now() + (ms || 15000);
@@ -31,8 +33,8 @@ async function until(fn, ms, what) {
   let app;
   try {
     const dl = path.join(tmp, 'Downloads', 'The Office'); fs.mkdirSync(dl, { recursive: true });
-    fs.writeFileSync(path.join(dl, 'The.Office.S01E01.720p.mkv'), crypto.randomBytes(6 << 20));
-    fs.writeFileSync(path.join(dl, 'The.Office.S01E02.720p.mkv'), crypto.randomBytes(3 << 20));
+    clip(path.join(dl, 'The.Office.S01E01.720p.mkv'), 16);
+    clip(path.join(dl, 'The.Office.S01E02.720p.mkv'), 12);
     const library = path.join(tmp, 'Plex Library'); fs.mkdirSync(library);
     // FileZilla's saved server, as FileZilla writes it.
     const fz = path.join(tmp, 'FileZilla'); fs.mkdirSync(fz);
@@ -63,11 +65,12 @@ async function until(fn, ms, what) {
     const step = () => win.evaluate(() => document.getElementById('svBox').dataset.step);
     const visible = (sel) => win.isVisible(sel);
 
-    // Before setup: the button is there, and leads to setup.
-    assert.ok(await visible('#sendBtn'), 'Send to Plex is always in the toolbar');
+    // Before setup: the server is in the toolbar, and Send to Plex (there once there are files) leads to setup.
+    assert.ok(await visible('#serverStatus'), 'the Plex server is always in the toolbar');
     assert.strictEqual(await win.textContent('#serverName'), 'Plex server');
     await win.click('#chooseFolder');
     await until(() => win.evaluate(() => window.Shelf.items().length === 2 && window.Shelf.items().every((i) => i.status !== 'pending' && i.status !== 'matching')), 15000, 'matching');
+    assert.ok(await visible('#sendBtn'), 'Send to Plex is there once there are files');
     await win.click('#sendBtn');
     await until(() => win.evaluate(() => document.getElementById('serverSheet').open), 5000, 'setup to open');
 
@@ -106,7 +109,7 @@ async function until(fn, ms, what) {
       for (const n of names) {
         await until(() => win.evaluate((n) => [...document.querySelectorAll('#brList .br-name')].some((b) => b.textContent === n), n), 8000, 'folder ' + n);
         await win.evaluate((n) => [...document.querySelectorAll('#brList .br-item')].find((b) => b.querySelector('.br-name').textContent === n).click(), n);
-        await until(() => win.evaluate((n) => document.getElementById('brPath').textContent.endsWith('/' + n) && document.getElementById('svBusy').hidden, n), 8000, 'opening ' + n);
+        await until(() => win.evaluate((n) => document.getElementById('brPath').value.endsWith('/' + n) && document.getElementById('svBusy').hidden, n), 8000, 'opening ' + n);
       }
       assert.match(await win.textContent('#brWritable'), /You can save files here/);
       if (kind === 'tv') await shot(win, 'sv-5-browse');
@@ -142,7 +145,8 @@ async function until(fn, ms, what) {
     assert.deepStrictEqual(remoteNames.map((n) => n.replace(/ \{.*\}/, '')), ['The Office - S01E01 - Pilot.mkv', 'The Office - S01E02 - Diversity Day.mkv']);
     const localSeason = path.join(library, 'TV Shows', fs.readdirSync(path.join(library, 'TV Shows'))[0], 'Season 01');
     for (const n of remoteNames) assert.strictEqual(sha(path.join(season, n)), sha(path.join(localSeason, n)), n + ' arrived identical');
-    assert.strictEqual(await win.evaluate(() => [...document.querySelectorAll('.known.done')].filter((n) => n.textContent === 'On Plex').length), 2, 'rows say On Plex');
+    // (The list is redrawn a moment after the tray: at most about 8 times a second.)
+    await until(() => win.evaluate(() => [...document.querySelectorAll('.known.done')].filter((n) => n.textContent === 'On Plex').length === 2), 5000, 'both rows to say On Plex');
     assert.strictEqual(await win.evaluate(() => document.getElementById('sendCount').hidden), true, 'nothing left to send');
 
     // 4. Everything in the library: all there already.
@@ -154,7 +158,8 @@ async function until(fn, ms, what) {
     await shot(win, 'send-4-all-there');
     await win.keyboard.press('Escape');
 
-    // 5. A different file with the same name on the server: you choose.
+    // 5. A different file with the same name on the server: you choose. (This one is random bytes, not a video: it's
+    // held back, the copy on the server stays as it was, and it goes only when you say Send Anyway.)
     const upLocal = path.join(library, 'Movies', 'Up (2009)'); fs.mkdirSync(upLocal, { recursive: true });
     fs.writeFileSync(path.join(upLocal, 'Up (2009).mkv'), crypto.randomBytes(2 << 20));
     const upRemote = path.join(srv.media, 'Movies', 'Up (2009)'); fs.mkdirSync(upRemote, { recursive: true });
@@ -168,6 +173,13 @@ async function until(fn, ms, what) {
     await until(async () => (await win.textContent('#sdGo')) === 'Send 1 File', 8000, 'replace');
     await shot(win, 'send-5-clash');
     await win.click('#sdGo');
+    await until(async () => (await win.textContent('#sendTitle')) === 'Not sent', 20000, 'the broken video to be held back');
+    assert.match(await win.textContent('#sendDetail'), /1 looks broken, not sent/);
+    assert.strictEqual(fs.readFileSync(path.join(upRemote, 'Up (2009).mkv'), 'utf8'), 'an older copy');
+    await win.click('#sendHeld');
+    assert.match(await win.textContent('#hcTitle'), /1 video wasn’t sent/);
+    await shot(win, 'send-5-held');
+    await win.click('#hcSendAnyway');
     await until(async () => (await win.textContent('#sendTitle')) === 'Sent to Plex' && /1 sent/.test(await win.textContent('#sendDetail')), 20000, 'replacing');
     assert.strictEqual(sha(path.join(upRemote, 'Up (2009).mkv')), sha(path.join(upLocal, 'Up (2009).mkv')));
 
@@ -195,7 +207,8 @@ async function until(fn, ms, what) {
 
     // 7. Forget: the key comes off the server too.
     await win.click('#serverStatus');
-    await until(async () => (await step()) === 'ready', 5000);
+    await sleep(500); // (it asks the app about the server first, then shows this step)
+    await until(async () => (await step()) === 'ready', 5000, 'the server window');
     await win.click('#svForget');
     assert.strictEqual(await step(), 'forget');
     await shot(win, 'sv-8-forget');
@@ -213,7 +226,7 @@ async function until(fn, ms, what) {
       if (w) {
         console.log('state:', JSON.stringify(await w.evaluate(() => ({ step: document.getElementById('svBox').dataset.step, error: document.getElementById('svError').textContent, warn: document.getElementById('sdWarn').textContent, tray: document.getElementById('sendTitle').textContent + ' / ' + document.getElementById('sendDetail').textContent }))));
         if (process.env.SHOTS) await w.screenshot({ path: path.join(process.env.SHOTS, 'failed.png') });
-        try { console.log(fs.readFileSync(path.join(profile, 'startup.log'), 'utf8').split('\n').filter((l) => /Send to Plex|ERROR|Key setup|Plex scan/.test(l)).join('\n')); } catch (x) {}
+        try { console.log(fs.readFileSync(path.join(profile, 'startup.log'), 'utf8').split('\n').filter((l) => /Send to Plex|ERROR|Key setup|Plex scan/.test(l)).join('\n')); } catch (x) { /* no log to show */ }
       }
     } catch (x) { /* best effort */ }
     throw e;

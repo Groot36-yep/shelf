@@ -8,7 +8,7 @@ const path = require('path');
 const crypto = require('crypto');
 const assert = require('assert');
 const sshd = require('./sshd');
-if (!sshd.available()) { console.log('Send to Plex queue checks skipped (needs Linux, root and sshd)'); process.exit(0); }
+if (!sshd.available()) { console.log('Send to Plex queue checks skipped (needs Linux, root and sshd)'); process.exit(77); }
 const S = require('../desktop/server');
 const plexsend = require('../desktop/plexsend');
 const sha = (f) => crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex');

@@ -64,6 +64,8 @@ function makeNode(tag, id) {
   return node;
 }
 
+// What index.html loads before app.js.
+const runUtil = (sandbox) => ['util', 'updatesui', 'readerui', 'settingsui', 'reviewui', 'undoui', 'needsui', 'renameui', 'episodeui', 'fixui'].forEach((f) => vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'app', 'js', f + '.js'), 'utf8'), sandbox));
 function makeSandbox(nativeOverrides) {
   const byId = new Map();
   const getEl = (id) => {
@@ -188,6 +190,7 @@ function makeSandbox(nativeOverrides) {
     const { sandbox, getEl } = makeSandbox({
       plexShowOrder: () => Promise.reject(new Error('Plex unreachable'))
     });
+    runUtil(sandbox);
     vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'app', 'js', 'app.js'), 'utf8'), sandbox);
     const shelf = sandbox.Shelf;
 
@@ -226,6 +229,7 @@ function makeSandbox(nativeOverrides) {
       plexShrink: () => new Promise((r) => { finishShrink = () => r({ results: [{ ok: true, before: 1000, after: 200 }] }); })
     });
     sandbox.Shelf = { busy: () => ({ set() {}, done() {} }), items: () => [], toast() {}, checkUndo() {}, serverChanged() {} };
+    runUtil(sandbox);
     vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'app', 'js', 'send.js'), 'utf8'), sandbox);
     const flush = () => new Promise((r) => setTimeout(r, 15));
     await flush(); // let initial server() populate `st`
@@ -286,6 +290,7 @@ function makeSandbox(nativeOverrides) {
       recutFix: () => new Promise((r) => { finishFix = () => r({ results: [{ ok: true }], stopped: false, rescanned: 0 }); })
     });
     sandbox.Shelf = { busy: () => ({ set() {}, done() {} }), toast() {}, refresh() {} };
+    runUtil(sandbox);
     vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'app', 'js', 'recutui.js'), 'utf8'), sandbox);
     const flush = () => new Promise((r) => setTimeout(r, 15));
 
@@ -307,7 +312,7 @@ function makeSandbox(nativeOverrides) {
   // 4. transfer.js: stops after falling back to server.home instead of recursing infinitely when home fails to list.
   {
     const listCalls = [];
-    const { sandbox, getEl } = makeSandbox({
+    const { sandbox } = makeSandbox({
       xferStart: () => Promise.resolve({
         host: 'plex.local',
         server: { start: '/mnt/media', home: '/home/me', places: [] },
@@ -322,6 +327,7 @@ function makeSandbox(nativeOverrides) {
       xferListPC: () => Promise.resolve({ path: 'C:\\Videos', parent: 'C:\\', entries: [] })
     });
     sandbox.Shelf = { busy: () => ({ set() {}, done() {} }), toast() {} };
+    runUtil(sandbox);
     vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'app', 'js', 'transfer.js'), 'utf8'), sandbox);
     await sandbox.ShelfFiles.open();
     await new Promise((r) => setTimeout(r, 30));

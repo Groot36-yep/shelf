@@ -23,7 +23,7 @@ const blank = (t, bg) => `drawbox=enable='between(t,${t},${t + 4})':color=${bg}:
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'shelf-mark-'));
   const dir = path.join(tmp, 'Downloads', 'SpongeBob', 'Season 1'); fs.mkdirSync(dir, { recursive: true });
   const file = 'SpongeBob.S01E03.mp4';
-  execFileSync(process.env.FFMPEG || 'ffmpeg', ['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=480x270:r=12:d=1320', '-f', 'lavfi', '-i', 'sine=f=440:r=16000:d=1320',
+  execFileSync(process.env.FFMPEG || require('ffmpeg-static'), ['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=480x270:r=12:d=1320', '-f', 'lavfi', '-i', 'sine=f=440:r=16000:d=1320',
     '-vf', card(62, 'Jellyfishing', '0x3d9be9') + ',' + blank(663, '0xe95b3d'), '-c:v', 'libx264', '-preset', 'veryfast', '-g', '48', '-c:a', 'aac', '-b:a', '48k', path.join(dir, file)]);
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'shelf-profile-'));
   const exe = process.env.PACKAGED ? path.join(ROOT, 'dist/linux-unpacked/shelf') : path.join(ROOT, 'node_modules/electron/dist/electron');

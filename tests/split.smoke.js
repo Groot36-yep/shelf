@@ -20,13 +20,13 @@ const SHOT = process.env.SHOT;
 // in the list: "Pizza Delivery" (S01E10), a black + silent gap at 11:00, then "Pickles" (S01E13).
 function fakeMixed(file) {
   const card = (t, title, bg) => `drawbox=enable='between(t,${t},${t + 4})':color=${bg}:t=fill,drawtext=enable='between(t,${t},${t + 4})':text='${title}':fontfile=${FONT}:fontsize=48:fontcolor=yellow:borderw=4:bordercolor=0x5a2d0c:x=(w-tw)/2:y=(h-th)/2`;
-  execFileSync(process.env.FFMPEG || 'ffmpeg', ['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=480x270:r=12:d=1320', '-f', 'lavfi', '-i', 'sine=f=440:r=16000:d=1320',
+  execFileSync(process.env.FFMPEG || require('ffmpeg-static'), ['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=480x270:r=12:d=1320', '-f', 'lavfi', '-i', 'sine=f=440:r=16000:d=1320',
     '-vf', `drawbox=enable='between(t,659.0,660.6)':color=black:t=fill,${card(62, 'Pizza Delivery', '0x3d9be9')},${card(663, 'Pickles', '0xe95b3d')}`,
     // B-frames like real episodes (frames stored in a different order than shown).
     '-af', "volume=enable='between(t,659.0,660.6)':volume=0", '-c:v', 'libx264', '-preset', 'veryfast', '-bf', '3', '-g', '48', '-c:a', 'aac', '-b:a', '48k', file]);
 }
 function fakeSingle(file) {
-  execFileSync(process.env.FFMPEG || 'ffmpeg', ['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=480x270:r=12:d=660', '-f', 'lavfi', '-i', 'sine=f=300:r=16000:d=660',
+  execFileSync(process.env.FFMPEG || require('ffmpeg-static'), ['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=480x270:r=12:d=660', '-f', 'lavfi', '-i', 'sine=f=300:r=16000:d=660',
     '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '48', '-c:a', 'aac', '-b:a', '48k', file]);
 }
 
@@ -254,7 +254,7 @@ function fakeSingle(file) {
   // Each piece's first picture must play right at its start (a piece that starts on a missing
   // keyframe has the right length but no picture for its first seconds, losing the title card).
   for (const m of made.filter((x) => x.endsWith('.mp4')).slice(0, 2)) {
-    const info = require('child_process').spawnSync(process.env.FFMPEG || 'ffmpeg', ['-hide_banner', '-i', path.join(lib, m), '-frames:v', '1', '-vf', 'showinfo', '-f', 'null', '-'], { encoding: 'utf8' }).stderr;
+    const info = require('child_process').spawnSync(process.env.FFMPEG || require('ffmpeg-static'), ['-hide_banner', '-i', path.join(lib, m), '-frames:v', '1', '-vf', 'showinfo', '-f', 'null', '-'], { encoding: 'utf8' }).stderr;
     const first = +((info.match(/pts_time:([\d.]+)/) || [])[1]);
     assert.ok(first < 0.3, m + ': first picture at ' + first + ' s');
   }

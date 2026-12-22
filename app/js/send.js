@@ -9,39 +9,13 @@
   var native = window.shelfNative;
   if (!native || !native.server) return;
 
-  function $(id) { return document.getElementById(id); }
-  function el(tag, attrs, kids) {
-    var n = document.createElement(tag);
-    Object.keys(attrs || {}).forEach(function (k) {
-      var v = attrs[k];
-      if (v == null || v === false) return;
-      if (k === 'text') n.textContent = v; else if (k.slice(0, 2) === 'on') n.addEventListener(k.slice(2), v); else n.setAttribute(k, v === true ? '' : v);
-    });
-    (kids || []).forEach(function (c) { if (c) n.appendChild(typeof c === 'string' ? document.createTextNode(c) : c); });
-    return n;
-  }
+  var U = window.ShelfUtil, $ = U.$, el = U.el, shelf = U.shelf, toast = U.toast, why = U.why, eta = U.eta;
   function bytes(b) {
     if (!(b > 0)) return '0 MB';
     if (b >= 1e12) return (b / 1e12).toFixed(2) + ' TB';
     if (b >= 1e9) return (b / 1e9).toFixed(b >= 1e11 ? 0 : 1) + ' GB';
     return Math.max(1, Math.round(b / 1e6)) + ' MB';
   }
-  function eta(secs) {
-    if (!(secs > 0) || !isFinite(secs)) return '';
-    if (secs < 50) return 'a few seconds left';
-    if (secs < 90) return 'about a minute left';
-    if (secs < 3600) return 'about ' + Math.round(secs / 60) + ' min left';
-    var h = Math.floor(secs / 3600), m = Math.round((secs % 3600) / 60);
-    return 'about ' + h + ' h' + (m ? ' ' + m + ' min' : '') + ' left';
-  }
-  // Problems arrive as "Error invoking remote method 'x': Error: [CODE] Plain words".
-  function why(e) {
-    var m = String((e && e.message) || e || '').replace(/^Error invoking remote method '[^']*':\s*/, '').replace(/^\w*Error:\s*/, '');
-    var c = /^\[([A-Z_]+)\]\s*/.exec(m);
-    return { code: c ? c[1] : 'OTHER', text: c ? m.slice(c[0].length) : m };
-  }
-  function shelf() { return window.Shelf || null; }
-  function toast(m) { if (shelf() && shelf().toast) shelf().toast(m); }
   function rerender() { if (shelf() && shelf().refresh) shelf().refresh(); }
 
   var st = null; // what the app says about your server (never secrets)
@@ -280,7 +254,7 @@
     }
     $('optAutoSend').checked = st.options.autoSend;
     $('optVerify').checked = st.options.verify;
-    $('optTidy').checked = st.options.tidy;
+    $('optTidy').checked = st.options.tidy; $('optCheck').checked = st.options.check !== false;
     $('optScan').checked = st.options.scan && st.plex.token;
     $('optScan').disabled = !st.plex.token;
     $('optScanHelp').textContent = st.plex.token ? 'Plex adds them right away instead of at its next scan' : 'Connect Plex above to use this. (Plex usually notices new files by itself too.)';
@@ -400,10 +374,11 @@
       $('sdWarn').textContent = w.text; $('sdWarn').hidden = false;
     });
   }
-  function startSend(paths, replace, quiet) {
+  function startSend(paths, replace, quiet, unchecked) {
+    heldBack = []; heldReplace = !!replace;
     if (paths) paths.forEach(function (p) { pathState[p] = 'queued'; });
     syncItems(); rerender();
-    return native.send(paths, { replace: !!replace }).then(function (r) {
+    return native.send(paths, { replace: !!replace, unchecked: !!unchecked }).then(function (r) {
       if (!r.queued && !quiet) toast('Nothing to send.');
       if (!r.queued && paths) { paths.forEach(function (p) { if (pathState[p] === 'queued') delete pathState[p]; }); syncItems(); rerender(); }
       return r;
@@ -417,13 +392,16 @@
 
   // ---------- The tray: what's being sent right now ----------
   var hideTimer = null, last = null;
+  var heldBack = []; // [{ path, why }]: videos that looked broken, so they weren't sent
+  var heldReplace = false; // whether that send was replacing files: Send Anyway does the same
   native.onSend(function (m) {
     last = m;
     if (m.code === 'HOST_CHANGED') sv.recheck = true;
     if (st) st.sending = m;
     if (m.kind === 'file' && m.result) {
       var r = m.result;
-      pathState[r.local] = r.ok ? (r.skipped ? 'sent' : 'sent') : r.skipped ? 'skipped' : 'failed';
+      pathState[r.local] = r.ok ? 'sent' : r.held ? 'failed' : r.skipped ? 'skipped' : 'failed';
+      if (r.held) heldBack.push({ path: r.local, why: r.held });
       syncItems(); rerender();
     }
     if (m.local && m.running && pathState[m.local] !== 'sent') { pathState[m.local] = 'sending'; syncItems(); }
@@ -437,11 +415,12 @@
     var pct = m.bytesTotal ? Math.min(100, 100 * m.bytesDone / m.bytesTotal) : 0;
     $('sendFill').style.width = (m.running ? pct : 100) + '%';
     t.classList.toggle('is-done', !m.running);
-    t.classList.toggle('has-problem', !m.running && (m.failed > 0 || !!m.message));
+    t.classList.toggle('has-problem', !m.running && (m.failed > 0 || m.held > 0 || !!m.message));
+    $('sendHeld').hidden = m.running || !heldBack.length;
     $('sendStop').hidden = !m.running;
     $('sendClose').hidden = m.running;
     if (m.running) {
-      var title = { connect: 'Connecting to ' + (st ? st.host : 'your server') + '…', check: 'Double-checking…', scan: 'Telling Plex about the new files…', retry: 'Reconnecting…' }[m.phase] || 'Sending to Plex';
+      var title = { connect: 'Connecting to ' + (st ? st.host : 'your server') + '…', health: 'Checking the video…', check: 'Double-checking…', scan: 'Telling Plex about the new files…', retry: 'Reconnecting…' }[m.phase] || 'Sending to Plex';
       $('sendTitle').textContent = title;
       $('sendFile').textContent = m.phase === 'scan' ? '' : m.file;
       $('sendDetail').textContent = m.message || (Math.min(m.done + 1, m.total) + ' of ' + m.total + ' · ' + bytes(m.bytesDone) + ' of ' + bytes(m.bytesTotal));
@@ -453,12 +432,13 @@
     if (m.sent) parts.push(m.sent + ' sent');
     if (m.skipped) parts.push(m.skipped + ' already there or skipped');
     if (m.failed) parts.push(m.failed + ' not sent');
-    $('sendTitle').textContent = m.stopped && !m.message ? 'Stopped' : m.message ? 'Couldn’t send' : m.sent ? 'Sent to Plex' : 'Nothing new to send';
+    if (m.held) parts.push(m.held + (m.held === 1 ? ' looks' : ' look') + ' broken, not sent');
+    $('sendTitle').textContent = m.stopped && !m.message ? 'Stopped' : m.message ? 'Couldn’t send' : m.sent ? 'Sent to Plex' : m.held ? 'Not sent' : 'Nothing new to send';
     $('sendFile').textContent = '';
     $('sendDetail').textContent = m.message || parts.join(' · ') + (m.scanned ? ' · Plex is adding them now' : '');
     $('sendRate').textContent = m.stopped && !m.message ? 'Click Send to Plex to pick up where it stopped' : '';
     $('sendClose').textContent = m.message ? 'Fix It…' : 'Close';
-    if (!m.failed && !m.message && !m.stopped) hideTimer = setTimeout(function () { t.hidden = true; }, 9000);
+    if (!m.failed && !m.held && !m.message && !m.stopped) hideTimer = setTimeout(function () { t.hidden = true; }, 9000);
   }
 
   // ---------- Wiring ----------
@@ -500,7 +480,7 @@
     busy(true, 'Connecting to Plex…');
     native.serverPlex($('svToken').value).then(function (r) { st = r; busy(false); $('svToken').value = ''; $('svTokenRow').hidden = true; paintReady(); }, fail);
   });
-  ['AutoSend', 'Verify', 'Scan', 'Tidy'].forEach(function (k) {
+  ['AutoSend', 'Verify', 'Scan', 'Tidy', 'Check'].forEach(function (k) {
     on('opt' + k, 'change', function (e) {
       var o = {}; o[k.charAt(0).toLowerCase() + k.slice(1)] = e.target.checked;
       native.serverOptions(o).then(function (r) { st = r; paint(); });
@@ -515,6 +495,9 @@
   document.querySelectorAll('#sdScope button').forEach(function (b) { b.addEventListener('click', function () { if (!b.disabled) { sd.scope = b.dataset.scope; plan(); } }); });
   document.querySelectorAll('#sdReplace button').forEach(function (b) { b.addEventListener('click', function () { sd.replace = b.dataset.replace === '1'; plan(); }); });
   on('sdServer', 'click', function () { $('sendSheet').close(); openServer('ready'); });
+  on('sendHeld', 'click', function () {
+    if (window.ShelfHealth) window.ShelfHealth.showHeld(heldBack.slice(), function (paths) { startSend(paths, heldReplace, false, true); });
+  });
   on('sdGo', 'click', function () {
     var paths = sd.paths, replace = sd.replace;
     $('sendSheet').close();
@@ -613,6 +596,11 @@
       return g;
     }).sort(function (a, b) { return (a.movie - b.movie) || a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }); });
   }
+  // Runs fn when this dialog closes. A "close" event comes with the next frame that's drawn, so on a slow PC (or with
+  // the window covered) the one from before can come after the dialog is open again: that one doesn't count.
+  function onceClosed(d, fn) {
+    d.addEventListener('close', function once() { if (d.open) return; d.removeEventListener('close', once); fn(); });
+  }
   // Which of them to fix (all ticked to start with): a show at a time, or season by season (open a show to see
   // its seasons). Resolves with the files picked, or null.
   function pickFixes(groups, said, all) {
@@ -682,7 +670,7 @@
         done = true; d.close();
         resolve(groups.reduce(function (a, g) { return g.seasons.reduce(function (b, s) { return picked[sk(g, s)] ? b.concat(s.files) : b; }, a); }, []));
       };
-      d.addEventListener('close', function once() { d.removeEventListener('close', once); if (!done) resolve(null); });
+      onceClosed(d, function () { if (!done) resolve(null); });
       d.showModal();
     });
   }
@@ -773,7 +761,7 @@
           toast('Set aside ' + ok.length + ' file' + (ok.length === 1 ? '' : 's') + ' on your server' + (bad.length ? ', ' + bad.length + ' couldn’t be (' + bad[0].error + ')' : '') + '.' + (res.rescanned ? ' Plex is rescanning.' : '') + ' Undo puts them back.');
         }, function (e) { job.done(); toast(why(e).text || 'Couldn’t set them aside.'); }).then(resolve);
       };
-      d.addEventListener('close', function once() { d.removeEventListener('close', once); if (!done) resolve(); });
+      onceClosed(d, function () { if (!done) resolve(); });
       d.showModal();
     });
   }
@@ -845,7 +833,7 @@
           toast('Deleted ' + ok.length + ' file' + (ok.length === 1 ? '' : 's') + ', freeing ' + mb(total(freed)) + ' on your server' + (bad.length ? '. ' + bad.length + ' couldn’t be deleted (' + bad[0].error + ')' : '') + '.');
         }, function (e) { job.done(); toast(why(e).text || 'Couldn’t delete them.'); }).then(resolve);
       };
-      d.addEventListener('close', function once() { d.removeEventListener('close', once); if (!done) resolve(); });
+      onceClosed(d, function () { if (!done) resolve(); });
       d.showModal();
     });
   }
@@ -917,7 +905,7 @@
             : (res.stopped ? 'Stopped.' : bad.length ? 'Couldn’t make them smaller: ' + bad[0].error : 'Nothing was changed.'));
         }, function (e) { if (unlisten) unlisten(); job.done(); toast(why(e).text || 'Couldn’t make them smaller.'); }).then(resolve);
       };
-      d.addEventListener('close', function once() { d.removeEventListener('close', once); if (!done) resolve(); });
+      onceClosed(d, function () { if (!done) resolve(); });
       d.showModal();
     });
   }

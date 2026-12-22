@@ -162,7 +162,7 @@ class XferPool {
 
   abortAll() {
     for (const slot of this.workers) {
-      if (slot.alive) try { slot.w.postMessage({ op: 'abort' }); } catch (_) {}
+      if (slot.alive) try { slot.w.postMessage({ op: 'abort' }); } catch (_) { /* that worker already stopped */ }
     }
   }
 
@@ -173,8 +173,8 @@ class XferPool {
     this.execOk = null;
     await Promise.all(ws.map(async (slot) => {
       slot.alive = false;
-      try { await Promise.race([this._call(slot, { op: 'close' }), new Promise((r) => setTimeout(r, 800))]); } catch (_) {}
-      try { await slot.w.terminate(); } catch (_) {}
+      try { await Promise.race([this._call(slot, { op: 'close' }), new Promise((r) => setTimeout(r, 800))]); } catch (_) { /* that worker already stopped */ }
+      try { await slot.w.terminate(); } catch (_) { /* that worker already stopped */ }
     }));
   }
 
@@ -285,7 +285,7 @@ class XferPool {
     } finally {
       if (stopPoll) clearInterval(stopPoll);
       await Promise.all(activeSlots.map(async (slot) => {
-        try { if (slot.alive) await this._call(slot, { op: 'closeStripe' }); } catch (_) {}
+        try { if (slot.alive) await this._call(slot, { op: 'closeStripe' }); } catch (_) { /* that worker already stopped */ }
         slot.busy = false;
       }));
       this._touch();
@@ -407,7 +407,7 @@ class XferPool {
     } finally {
       if (stopPoll) clearInterval(stopPoll);
       await Promise.all(activeSlots.map(async (slot) => {
-        try { if (slot.alive) await this._call(slot, { op: 'closeStripe' }); } catch (_) {}
+        try { if (slot.alive) await this._call(slot, { op: 'closeStripe' }); } catch (_) { /* that worker already stopped */ }
         slot.busy = false;
       }));
       this._touch();
@@ -420,7 +420,7 @@ class XferPool {
       try {
         const fh = await fsp.open(part, 'r+');
         try { await fh.truncate(committed); } finally { await fh.close().catch(() => {}); }
-      } catch (_) {}
+      } catch (_) { await fsp.unlink(part).catch(() => {}); /* can't be cut back to what surely arrived: starting over is slower, but never leaves a hole */ }
       throw failed || S.problem('STOPPED', 'Stopped');
     }
 

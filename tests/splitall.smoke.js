@@ -15,7 +15,7 @@ const F = require('./fixtures/cartoons.json');
 
 // A fake half-hour: moving test picture with a black, silent second at the gap between its two cartoons.
 function fakeHalfHour(file, secs, gap) {
-  execFileSync(process.env.FFMPEG || 'ffmpeg', ['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', `testsrc2=s=320x180:r=6:d=${secs}`,
+  execFileSync(process.env.FFMPEG || require('ffmpeg-static'), ['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', `testsrc2=s=320x180:r=6:d=${secs}`,
     '-f', 'lavfi', '-i', `sine=frequency=440:duration=${secs}`,
     '-vf', `drawbox=enable='between(t,${gap},${gap + 1.2})':color=black:t=fill`, '-af', `volume=enable='between(t,${gap},${gap + 1.2})':volume=0`,
     '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '12', '-c:a', 'aac', '-shortest', file]);

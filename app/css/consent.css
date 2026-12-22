@@ -1,7 +1,7 @@
 /* Shelf's permission window. Light and dark, same palette as the app. */
 :root {
   --bg: #FFFFFF; --inset: #F5F5F7; --sep: rgba(0, 0, 0, 0.08); --edge: rgba(0, 0, 0, 0.16);
-  --text: #1D1D1F; --text-2: #6E6E73; --text-3: #8E8E93;
+  --text: #1D1D1F; --text-2: #5C5C61; --text-3: #6B6B70;
   --accent: #007AFF; --accent-press: #0062CC; --tint: rgba(0, 122, 255, 0.12);
   --btn: rgba(118, 118, 128, 0.12); --btn-hover: rgba(118, 118, 128, 0.2);
   --green: #1E7A36;
@@ -10,7 +10,7 @@
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #2A2A2D; --inset: #222225; --sep: rgba(255, 255, 255, 0.08); --edge: rgba(255, 255, 255, 0.14);
-    --text: #F2F2F7; --text-2: #A1A1A6; --text-3: #8E8E93;
+    --text: #F2F2F7; --text-2: #A1A1A6; --text-3: #A1A1A6;
     --accent: #0A84FF; --accent-press: #0A6FD6; --tint: rgba(10, 132, 255, 0.2);
     --btn: rgba(118, 118, 128, 0.28); --btn-hover: rgba(118, 118, 128, 0.4);
     --green: #5FD681;
@@ -76,14 +76,14 @@ h1 { margin: 0 0 3px; font-size: 15px; font-weight: 650; letter-spacing: -0.01em
 @font-face { font-family: "Courier Prime"; src: url("../assets/fonts/courier-prime.woff2") format("woff2"); font-weight: 400; }
 [data-theme="seventies"] {
   --bg: #FBF5EA; --inset: #F2E7D3; --sep: rgba(58, 36, 23, 0.12); --edge: rgba(58, 36, 23, 0.25);
-  --text: #3A2417; --text-2: #6A4A33; --text-3: #7D6049;
+  --text: #3A2417; --text-2: #6A4A33; --text-3: #6E523C;
   --accent: #B04E1E; --accent-press: #7E3412; --tint: rgba(216, 161, 58, 0.26);
   --btn: #FFFCF6; --btn-hover: #FFF4E2; --green: #44501A;
 }
 @media (prefers-color-scheme: dark) {
   [data-theme="seventies"] {
     --bg: #261A13; --inset: #30221A; --sep: rgba(243, 230, 207, 0.1); --edge: rgba(243, 230, 207, 0.16);
-    --text: #F3E6CF; --text-2: #CFB596; --text-3: #A88E72;
+    --text: #F3E6CF; --text-2: #CFB596; --text-3: #BCA184;
     --accent: #B04E1E; --accent-press: #7E3412; --tint: rgba(216, 161, 58, 0.16);
     --btn: #3A2A1F; --btn-hover: #46332A; --green: #C9D883;
   }

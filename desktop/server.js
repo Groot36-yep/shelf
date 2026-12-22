@@ -83,7 +83,7 @@ function connect(o) {
   return new Promise((resolve, reject) => {
     const conn = new Client();
     let seen = null, verdict = null, settled = false;
-    const fail = (e) => { if (settled) return; settled = true; try { conn.end(); } catch (x) {} reject(e); };
+    const fail = (e) => { if (settled) return; settled = true; try { conn.end(); } catch (x) { /* already closed */ } reject(e); };
     conn.on('ready', () => {
       // Disable Nagle's algorithm so small SFTP ACKs and window adjustments go out immediately.
       if (typeof conn.setNoDelay === 'function') conn.setNoDelay(true);
@@ -123,7 +123,7 @@ function connect(o) {
   });
 }
 
-// '…' for the server's shell, safely (only used for sha256sum on paths Shelf built).
+// '…' for the server's shell, safely (sha256sum, dd and truncate, only on paths Shelf built; see SECURITY.md).
 function quote(s) { return "'" + String(s).replace(/'/g, "'\\''") + "'"; }
 const p = (fn) => new Promise((resolve, reject) => fn((err, v) => (err ? reject(err) : resolve(v))));
 
@@ -136,7 +136,7 @@ class Session {
   // ssh2 quietly drops a request made after the connection closed and never answers it (a send would wait
   // forever instead of being tried again), so once it's gone every request fails at once.
   p(fn) { return this.closed ? Promise.reject(problem('LOST', 'The connection to the server dropped.')) : p(fn); }
-  close() { this.closed = true; try { this.conn.end(); } catch (e) {} }
+  close() { this.closed = true; try { this.conn.end(); } catch (e) { /* already closed */ } }
   stat(f) { return this.p((cb) => this.sftp.stat(f, cb)).catch((e) => { if (e.code === 2) return null; throw e; }); }
   realpath(f) { return this.p((cb) => this.sftp.realpath(f, cb)); }
   home() { return this.realpath('.'); }
@@ -157,7 +157,7 @@ class Session {
         a = await this.stat(posix.join(dir, e.filename)).catch(() => null); // where it points
         if (!a) continue; // broken shortcut
       }
-      out.push({ name: e.filename, dir: a.isDirectory(), file: a.isFile(), size: Number(a.size) || 0, link });
+      out.push({ name: e.filename, dir: a.isDirectory(), file: a.isFile(), size: Number(a.size) || 0, mtime: Number(a.mtime) || 0, link });
     }
     return out;
   }
@@ -371,7 +371,7 @@ class Session {
         const fail = (e) => {
           if (failed) return;
           failed = true; clearInterval(watch);
-          try { stream.destroy(); } catch (_) {}
+          try { stream.destroy(); } catch (_) { /* already closed */ }
           reject(e);
         };
         stream.stderr.on('data', () => {});

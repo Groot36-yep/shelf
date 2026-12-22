@@ -5,7 +5,9 @@
  *  - Only files the user picked in a system dialog (or dropped) can be renamed.
  *  - Every new name is re-cleaned here, and must land inside the chosen library folder.
  *  - Nothing is ever overwritten.
- *  - Every change is written to an undo journal first, so it can be put back.
+ *  - What's about to happen is written down first (recover.js), and every change goes in an undo journal, so it can
+ *    be put back even if Shelf is closed half-way.
+ *  - A copy only gets its real name once it's been read back and found identical (safecopy.js).
  */
 'use strict';
 
@@ -16,6 +18,9 @@ const { safeName, VIDEO_EXT, SUB_EXT, AUDIO_EXT, LYRICS_EXT } = require('../app/
 const subs = require('./subs.js');
 const tags = require('./tags.js');
 const convert = require('./convert.js');
+const { copyChecked, place } = require('./safecopy.js');
+const recovery = require('./recover.js');
+const space = require('./space.js');
 
 const WANTED = new Set(VIDEO_EXT.concat(SUB_EXT, AUDIO_EXT, LYRICS_EXT));
 const MAX_FILES = 20000;
@@ -154,8 +159,8 @@ async function checkInsideReal(dir, realLibrary) {
   if (real && real !== realLibrary && !inside(realLibrary, real)) throw new Error('Destination is outside your library');
 }
 
-/** Move without ever overwriting. Same drive: instant. Other drive: copy, check, then remove. */
-async function moveNoOverwrite(from, to) {
+/** Move without ever overwriting. Same drive: instant. Other drive: a checked copy (safecopy.js), then remove. */
+async function moveNoOverwrite(from, to, onFrac) {
   let linked = false;
   try {
     await fsp.link(from, to); // atomic: fails if `to` exists
@@ -175,20 +180,10 @@ async function moveNoOverwrite(from, to) {
     await fsp.rename(from, to);
   } catch (e) {
     if (e.code !== 'EXDEV') throw e;
-    await fsp.copyFile(from, to, fs.constants.COPYFILE_EXCL);
-    const [a, b] = await Promise.all([fsp.stat(from), fsp.stat(to)]);
-    if (a.size !== b.size) { await fsp.unlink(to); throw new Error('Copy check failed'); }
-    // Keep the file's own dates (Plex's "recently added" and your folder's sort order use them).
-    await fsp.utimes(to, a.atime, a.mtime).catch(() => {});
-    await fsp.unlink(from);
+    await copyChecked(from, to, onFrac);
+    // The original can't be removed (open in another app): the copy goes, so the file isn't in two places.
+    await fsp.unlink(from).catch(async (x) => { await fsp.unlink(to).catch(() => {}); throw x; });
   }
-}
-
-async function copyNoOverwrite(from, to) {
-  await fsp.copyFile(from, to, fs.constants.COPYFILE_EXCL);
-  const [st, copied] = await Promise.all([fsp.stat(from), fsp.stat(to)]);
-  if (st.size !== copied.size) { await fsp.unlink(to).catch(() => {}); throw new Error('Copy check failed'); }
-  await fsp.utimes(to, st.atime, st.mtime); // same timestamp, so undo can recognise its own copy
 }
 
 /**
@@ -219,6 +214,12 @@ async function run(ops, opts) {
     });
     return journalChain;
   };
+
+  // What's about to happen, written down before the first file is touched (see recover.js), and whether it fits.
+  const plan = await planBatch(ops, mode, library, opts);
+  const free = opts.free || space.freeAt; // (tests stand in for a full drive)
+  await space.need(library, plan.files.reduce((n, p) => n + (p.copies && !p.existed ? p.size : 0), 0), free);
+  if (opts.journalPath) await recovery.writePlan(opts.journalPath, { when: journal.when, mode, library, files: plan.files });
 
   // Reserve destination paths up front so concurrent plain copy/move ops never race on the same filename.
   const reserved = new Set();
@@ -255,6 +256,10 @@ async function run(ops, opts) {
       if (!caseOnly && await exists(to)) { res.skipped = 'A file with this name already exists'; if (opts.onProgress) opts.onProgress({ done: ++doneCount, total: ops.length }); return; }
       await checkInsideReal(dir, realLibrary);
       await fsp.mkdir(dir, { recursive: true });
+      const onCopy = (f) => { if (opts.onProgress) opts.onProgress({ done: doneCount, total: ops.length, copying: Math.max(0, Math.min(1, f)) }); };
+      // (Each file again as its turn comes: another app may have filled the drive since. A copy is never bigger than its original.)
+      const mine = plan.at[idx];
+      if (mine && (mine.copies || mine.kind === 'made')) await space.need(dir, mine.size, free);
       // A song with new tags (and cover): see runTagged.
       if (shrink) {
         await runShrink(op, from, to, dir, shrink, mode, opts, res, journal);
@@ -280,8 +285,8 @@ async function run(ops, opts) {
         return;
       }
       if (caseOnly) await renameCase(from, to);
-      else if (mode === 'move') await moveNoOverwrite(from, to);
-      else if (mode === 'copy') await copyNoOverwrite(from, to);
+      else if (mode === 'move') await moveNoOverwrite(from, to, onCopy);
+      else if (mode === 'copy') await copyChecked(from, to, onCopy);
       else await fsp.link(from, to);
       res.ok = true;
       res.to = to;
@@ -301,7 +306,56 @@ async function run(ops, opts) {
   for (let i = 0; i < ops.length; i++) await execOne(ops[i], i);
   if (journal.done.length) await flushJournal(true);
   await journalChain;
+  if (opts.journalPath) await recovery.dropPlan(opts.journalPath);
   return { results, journal };
+}
+
+/**
+ * Every file of a batch, where it goes, and what it is now: { files, at } (at: by its place in ops). Only a note for
+ * recovering from a crash and for checking there's room: execOne does the real checking, op by op.
+ */
+async function planBatch(ops, mode, library, opts) {
+  const take = limiter(WALK_PARALLEL), at = new Array(ops.length), files = [];
+  const libDev = await nearestDev(library);
+  await Promise.all(ops.map((op, i) => take(async () => {
+    try {
+      const from = path.resolve(String(op.source));
+      if (!opts.allowed || !opts.allowed.has(from)) return;
+      const st = await fsp.stat(from);
+      const note = async (folder, file, kind, more) => {
+        const ext = path.extname(String(file)), to = path.join(library, ...folder.map(safeName), safeName(String(file).slice(0, -ext.length)) + ext);
+        if (!inside(library, to) || to === from) return null;
+        const existed = kind !== 'case' && await exists(to);
+        return Object.assign({ from, to, kind, size: st.size, mtime: st.mtimeMs, existed }, more);
+      };
+      if (Array.isArray(op.split)) {
+        const pieces = [];
+        for (const p of op.split) { const x = await note(p.folder, p.file, 'split', { copies: false }); if (x) pieces.push(x); }
+        if (pieces.length) pieces[0].copies = true; // (together, about as big as the original)
+        at[i] = pieces;
+        return;
+      }
+      const made = mode !== 'link' && (op.smaller || op.quiet || op.tracks || (op.music && op.music.convert));
+      const plain = await note(op.folder, op.file, made ? 'made' : op.music && op.music.tags && mode !== 'link' ? 'tagged' : 'plain');
+      if (!plain) return;
+      if (!made && await sameFileOtherCase(from, plain.to)) { plain.kind = 'case'; plain.existed = false; }
+      plain.copies = !made && plain.kind !== 'case' && (mode === 'copy' || (mode === 'move' && libDev != null && st.dev !== libDev));
+      at[i] = [plain];
+      // Made smaller, unless it wouldn't be: then it goes in as it is, under its own type.
+      const srcExt = path.extname(from), other = plain.to.slice(0, plain.to.length - path.extname(plain.to).length) + srcExt;
+      if (op.smaller && other !== plain.to) at[i].push({ from, to: other, kind: 'plain', size: st.size, mtime: st.mtimeMs, existed: await exists(other), alt: true });
+      if (at[i][1]) plain.other = other;
+    } catch (e) { /* missing or not allowed: execOne says so */ }
+  })));
+  for (let i = 0; i < at.length; i++) if (at[i]) { files.push(...at[i]); at[i] = at[i][0]; }
+  return { files, at };
+}
+async function nearestDev(dir) {
+  for (let d = path.resolve(dir); ; d = path.dirname(d)) {
+    const st = await fsp.stat(d).catch(() => null);
+    if (st) return st.dev;
+    if (path.dirname(d) === d) return null;
+  }
 }
 
 // Only these tag fields can come from the window (the cover never does: Shelf fetches it itself).
@@ -374,6 +428,22 @@ async function folderCover(want, dir, opts, journal) {
 }
 
 /**
+ * A new copy was made in place of an original: written in the undo record first, and only then (Move) does the
+ * original go to the Recycle Bin. A bin that won't take it (a network drive) leaves the original where it is.
+ */
+async function recordThenBin(rec, from, mode, opts, res, journal) {
+  if (mode === 'move' && opts.trash) rec.trashed = true; else if (mode === 'move') rec.keptOriginal = true;
+  journal.done.push(rec);
+  if (opts.journalPath) await writeJournal(opts.journalPath, journal);
+  if (!rec.trashed) return;
+  try { await opts.trash(from); } catch (e) {
+    rec.trashed = false; rec.keptOriginal = true;
+    res.note = 'The original couldn’t go to the Recycle Bin, so it’s still where it was.';
+    if (opts.journalPath) await writeJournal(opts.journalPath, journal);
+  }
+}
+
+/**
  * A lossless song made smaller (convert.js): the smaller copy is made (with every tag and the cover), given its
  * new tags, and checked. Copy: your original stays. Move: your original goes to the Recycle Bin, only now.
  */
@@ -387,11 +457,7 @@ async function runShrink(op, from, to, dir, format, mode, opts, res, journal) {
     if (Object.keys(values).length) await tags.writeTo(to, to, values);
   } catch (e) { res.note = 'Made smaller, but its new tags couldn’t be written (' + (e.message || e) + ').'; }
   rec.size = (await fsp.stat(to)).size;
-  if (mode === 'move') {
-    if (opts.trash) { await opts.trash(from); rec.trashed = true; }
-    else rec.keptOriginal = true;
-  }
-  journal.done.push(rec);
+  await recordThenBin(rec, from, mode, opts, res, journal);
   // (Its album's cover.jpg too, as for a song that's only renamed.)
   await folderCover(op.music.cover && opts.coverFor ? op.music.cover : null, dir, opts, journal);
   if (opts.journalPath) await writeJournal(opts.journalPath, journal);
@@ -417,12 +483,7 @@ async function runQuiet(op, from, to, mode, opts, res, journal) {
   else if (opts.retrack) await opts.retrack(from, to, tracks);
   else throw new Error('Sound tracks can’t be changed here');
   const rec = { from, to, converted: 'quiet', size: (await fsp.stat(to)).size };
-  if (mode === 'move') {
-    if (opts.trash) { await opts.trash(from); rec.trashed = true; }
-    else rec.keptOriginal = true;
-  }
-  journal.done.push(rec);
-  if (opts.journalPath) await writeJournal(opts.journalPath, journal);
+  await recordThenBin(rec, from, mode, opts, res, journal);
   res.ok = true; res.to = to; res.quieted = cut ? cut.gain : null; res.retracked = !!tracks; res.trashed = !!rec.trashed;
 }
 
@@ -464,12 +525,7 @@ async function runSmaller(op, from, to, dir, smaller, mode, opts, res, journal, 
     }
     if (made) {
       const rec = { from, to: made.out || to, converted: 'video', size: (await fsp.stat(made.out || to)).size };
-      if (mode === 'move') {
-        if (opts.trash) { await opts.trash(from); rec.trashed = true; }
-        else rec.keptOriginal = true;
-      }
-      journal.done.push(rec);
-      if (opts.journalPath) await writeJournal(opts.journalPath, journal);
+      await recordThenBin(rec, from, mode, opts, res, journal);
       res.ok = true; res.to = rec.to; res.trashed = !!rec.trashed;
       res.smaller = { before: made.before, after: made.bytes };
       return;
@@ -478,13 +534,12 @@ async function runSmaller(op, from, to, dir, smaller, mode, opts, res, journal, 
     const plain = to.slice(0, to.length - path.extname(to).length) + srcExt;
     if (path.resolve(plain) !== path.resolve(to) && await exists(plain)) { res.skipped = 'A file with this name already exists'; return; }
     if (soundCopy) {
-      await fsp.rename(soundCopy, plain); soundCopy = null;
+      await place(soundCopy, plain); soundCopy = null;
       const rec = { from, to: plain, converted: 'quiet', size: (await fsp.stat(plain)).size };
-      if (mode === 'move') { if (opts.trash) { await opts.trash(from); rec.trashed = true; } else rec.keptOriginal = true; }
-      journal.done.push(rec);
+      await recordThenBin(rec, from, mode, opts, res, journal);
       res.trashed = !!rec.trashed;
     } else {
-      if (mode === 'move') await moveNoOverwrite(from, plain); else await copyNoOverwrite(from, plain);
+      if (mode === 'move') await moveNoOverwrite(from, plain); else await copyChecked(from, plain);
       journal.done.push({ from, to: plain });
     }
     if (opts.journalPath) await writeJournal(opts.journalPath, journal);
@@ -525,6 +580,7 @@ async function runSplit(op, from, library, opts, res, journal) {
   for (const p of plan) if (await exists(p.to)) { res.skipped = 'A file with this name already exists: ' + path.basename(p.to); return; }
   const realLibrary = await fsp.realpath(library).catch(() => null);
   for (const p of plan) await checkInsideReal(p.dir, realLibrary);
+  if (!isSub) await space.need(library, (await fsp.stat(from)).size, opts.free || space.freeAt);
   // A text subtitle is cut in memory at the same points as its video (times moved to match each piece).
   let subParts = null;
   if (isSub) {
@@ -696,4 +752,4 @@ async function removeEmptyDirs(dir, library) {
   }
 }
 
-module.exports = { expand, run, undo, readJournal, inside, removeEmptyDirs, sameFileOtherCase };
+module.exports = { expand, run, undo, recoverAll: recovery.recoverAll, readJournal, inside, removeEmptyDirs, sameFileOtherCase };

@@ -44,7 +44,7 @@ const DIR = '/srv/disk1/TV/Good Show/Season 01/';
   await win.waitForLoadState();
   await win.evaluate(() => window.ShelfSend.refresh());
   await win.waitForSelector('#fixLibBtn:not([hidden])', { state: 'attached', timeout: 5000 });
-  await win.click('#menuBtn'); await win.click('#fixLibBtn');
+  await win.click('#toolsBtn'); await win.click('#fixLibBtn');
   await win.waitForSelector('#fixPickSheet[open]', { timeout: 15000 });
   const groups = await win.$$eval('#fpList .fp-row', (rows) => rows.map((r) => r.querySelector('b').textContent + ': ' + r.querySelector('small').textContent));
   const good = groups.find((g) => g.startsWith('Good Show'));

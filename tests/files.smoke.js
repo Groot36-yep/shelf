@@ -56,6 +56,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   win.on('pageerror', (e) => errors.push(String(e)));
   win.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
   await win.waitForLoadState();
+  await require('./lateclose')(win);
   await win.setViewportSize({ width: 1320, height: 840 }).catch(() => {});
   const names = (side) => win.$$eval('.xf-pane[data-side=' + side + '] .xf-row .xf-name', (r) => r.map((x) => x.textContent));
   const crumbs = (side) => win.$$eval('.xf-pane[data-side=' + side + '] .xf-crumb', (r) => r.map((x) => x.textContent));
@@ -67,7 +68,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   // ---- Only once a server is set up, from the ⚙ menu ----
   await win.evaluate(() => window.ShelfSend.refresh());
   await win.waitForSelector('#filesBtn:not([hidden])', { state: 'attached', timeout: 5000 });
-  await win.click('#menuBtn'); await win.click('#filesBtn');
+  await win.click('#toolsBtn'); await win.click('#filesBtn');
   await win.waitForSelector('#xferSheet[open]');
   await waitFor(async () => (await names('server')).length && (await names('pc')).length, 'both sides to list');
   assert.deepStrictEqual(await crumbs('server'), ['/', 'mnt', 'media'], 'starts at the folder holding the library folders');
@@ -128,10 +129,15 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await win.click('.xf-pane[data-side=server] .xf-place:has-text("Movies")');
   await waitFor(async () => (await names('server')).includes('Big Movie (2001)'), 'Movies');
   await win.dragAndDrop(row('pc', 'Holiday (2019).mkv'), '.xf-pane[data-side=server] .xf-list');
+  // (It's random bytes, not a video: held back before anything is sent. Try Again sends it anyway.)
+  await waitFor(async () => (await jobs()).some((j) => j.state === 'failed'), 'the broken video to be held back');
+  assert.match(await win.textContent('.xf-job[data-state=failed]'), /looks broken/);
+  assert.ok(!srv.kept.get('/srv/disk1/Movies/Holiday (2019).mkv'), 'nothing was sent');
+  await win.click('.xf-job[data-state=failed] .xf-retry');
   await waitFor(async () => (await jobs()).length === 3 && await allDone(), 'the upload');
   assert.ok(srv.kept.get('/srv/disk1/Movies/Holiday (2019).mkv').equals(fs.readFileSync(path.join(vids, 'Holiday (2019).mkv'))), 'on the server');
   await waitFor(async () => (await names('server')).includes('Holiday (2019).mkv'), 'the server side to show it');
-  console.log('  ✓ dragging a file from this PC onto the server copies it there');
+  console.log('  ✓ dragging a file from this PC onto the server copies it there; a broken video is held back until Try Again');
 
   // ---- Picking several: a box dragged from an empty spot, Ctrl to toggle, Shift+click for a run ----
   const picked = (side) => win.$$eval('.xf-pane[data-side=' + side + '] .xf-row[aria-selected="true"]', (r) => r.map((x) => x.dataset.name));

@@ -15,8 +15,8 @@ const ffmpeg = require('ffmpeg-static');
 const L = require('../desktop/listen.js').create({ whisperDir: WHISPER, ffmpeg });
 
 (async () => {
-  if (!L.ready()) { console.log('Listening not set up here (run node scripts/get-whisper.js): skipped'); return; }
-  if (process.platform !== 'win32') { console.log('No speech voice to make the test video with here: skipped'); return; }
+  if (!L.ready()) { console.log('Listening not set up here (run node scripts/get-whisper.js): skipped'); process.exitCode = 77; return; }
+  if (process.platform !== 'win32') { console.log('No speech voice to make the test video with here: skipped'); process.exitCode = 77; return; }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shelf-listen-test-'));
   try {
     const wav = path.join(dir, 'intro.wav'), video = path.join(dir, 'Show S01 E01.mkv');
@@ -26,7 +26,7 @@ const L = require('../desktop/listen.js').create({ whisperDir: WHISPER, ffmpeg }
     const ps = 'Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.Rate = -1; ' +
       '$s.SetOutputToWaveFile($env:SHELF_WAV); $s.Speak($env:SHELF_SAY); $s.Dispose()';
     try { execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { env: Object.assign({}, process.env, { SHELF_WAV: wav, SHELF_SAY: said }), stdio: 'ignore', timeout: 60000 }); } catch (e) { /* below */ }
-    if (!fs.existsSync(wav)) { console.log('Windows’ speech voice isn’t available here: skipped'); return; }
+    if (!fs.existsSync(wav)) { console.log('Windows’ speech voice isn’t available here: skipped'); process.exitCode = 77; return; }
     // A video: 3 seconds of quiet, then the intro, over a black picture.
     execFileSync(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=black:s=320x180:r=10', '-i', wav,
       '-filter_complex', '[1:a]adelay=3000|3000,apad=pad_dur=2[a]', '-map', '0:v', '-map', '[a]', '-shortest', '-c:v', 'libx264', '-c:a', 'aac', '-y', video]);

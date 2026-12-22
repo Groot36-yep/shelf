@@ -46,7 +46,7 @@ async function execUpBlock(fh, remote, start, end, stallMs, onProgress) {
       const fail = (e) => {
         if (failed) return;
         failed = true; clearInterval(watch);
-        try { stream.destroy(); } catch (_) {}
+        try { stream.destroy(); } catch (_) { /* already closed */ }
         reject(e);
       };
       stream.stderr.on('data', () => {});
@@ -176,7 +176,7 @@ async function execDownBlock(fh, remote, start, end, isTail, stallMs, onProgress
       const fail = (e) => {
         if (failed) return;
         failed = true; clearInterval(watch);
-        try { stream.destroy(); } catch (_) {}
+        try { stream.destroy(); } catch (_) { /* already closed */ }
         reject(e);
       };
       const maybeFinish = () => {

@@ -1,0 +1,7 @@
+{
+  "compilerOptions": {
+    "allowJs": true, "checkJs": true, "noEmit": true, "strict": false, "noImplicitAny": false, "target": "es2022", "module": "commonjs", "moduleResolution": "node",
+    "lib": ["es2023", "dom", "dom.iterable"], "types": ["node"], "skipLibCheck": true, "useUnknownInCatchVariables": false, "maxNodeModuleJsDepth": 0, "ignoreDeprecations": "5.0"
+  },
+  "include": ["desktop/**/*.js", "scripts/**/*.js"]
+}

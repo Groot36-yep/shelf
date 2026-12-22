@@ -134,7 +134,7 @@ const missingOn = (season) => SPONGE.filter((x) => x.season === season);
   await sleep(300);
 
   // From the ⚙ menu: a show only on the server ("Good Show", one of its two episodes there).
-  await win.click('#menuBtn'); await win.click('#missingBtn');
+  await win.click('#toolsBtn'); await win.click('#missingBtn');
   await win.waitForSelector('#msSum .ms-big', { timeout: 20000 });
   const options = await win.$$eval('#msShow option', (os) => os.map((o) => o.value + '=' + o.textContent));
   assert.ok(options.includes('list:TVmaze:713=SpongeBob SquarePants (1999)'), JSON.stringify(options));

@@ -82,7 +82,7 @@ async function probeMeta(file, ffmpeg) {
     try {
       child = spawn(ffmpeg, ['-hide_banner', '-nostdin', ...protocolArgs(file), '-i', file], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
     } catch (e) { return resolve({ chapters: [], subStream: null }); }
-    const timer = setTimeout(() => { try { child.kill(); } catch (e) {} resolve({ chapters: [], subStream: null }); }, 8000);
+    const timer = setTimeout(() => { try { child.kill(); } catch (e) { /* it already ended */ } resolve({ chapters: [], subStream: null }); }, 8000);
     child.stderr.on('data', (d) => { if (err.length < 120000) err += d; });
     child.on('error', () => { clearTimeout(timer); resolve({ chapters: [], subStream: null }); });
     child.on('close', () => { clearTimeout(timer); resolve(parseFfmpegInfo(err)); });
@@ -160,7 +160,7 @@ async function readSubs(file, ffmpeg, knownStream) {
       child = spawn(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-nostdin', ...protocolArgs(file), '-i', file,
         '-map', `0:${streamIdx}`, '-vn', '-an', '-f', 'srt', '-'], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
     } catch (e) { return resolve(''); }
-    const timer = setTimeout(() => { try { child.kill(); } catch (e) {} resolve(''); }, 12000);
+    const timer = setTimeout(() => { try { child.kill(); } catch (e) { /* it already ended */ } resolve(''); }, 12000);
     child.stdout.on('data', (d) => { size += d.length; if (size <= 4e6) chunks.push(d); });
     child.on('error', () => { clearTimeout(timer); resolve(''); });
     child.on('close', (code) => { clearTimeout(timer); resolve(code === 0 ? Buffer.concat(chunks).toString('utf8') : ''); });

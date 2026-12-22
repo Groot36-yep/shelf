@@ -5,7 +5,6 @@
 //   node tests/plexfix.test.js
 'use strict';
 const path = require('path');
-const posix = path.posix;
 const assert = require('assert');
 
 const S = require('../desktop/server.js');

@@ -1,0 +1,97 @@
+app/js/parser.js TS2339 Property 'require' does not exist on type '{ exports: any; }'.
+app/js/parser.js TS2339 Property 'test' does not exist on type 'string | RegExp'.
+app/js/parser.js TS2362 The left-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type.
+app/js/parser.js TS2363 The right-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type.
+desktop/audiotracks.js TS2339 Property 'code' does not exist on type 'Error'.
+desktop/audiotracks.js TS2339 Property 'langName' does not exist on type '{ n: number; stream: number; lang: any; title: string; codec: string; channels: string; def: boolean; }'.
+desktop/fileops.js TS2305 Module '"../app/js/parser.js"' has no exported member 'AUDIO_EXT'.
+desktop/fileops.js TS2305 Module '"../app/js/parser.js"' has no exported member 'LYRICS_EXT'.
+desktop/fileops.js TS2305 Module '"../app/js/parser.js"' has no exported member 'SUB_EXT'.
+desktop/fileops.js TS2305 Module '"../app/js/parser.js"' has no exported member 'VIDEO_EXT'.
+desktop/fileops.js TS2305 Module '"../app/js/parser.js"' has no exported member 'safeName'.
+desktop/fileops.js TS2339 Property 'code' does not exist on type 'Error'.
+desktop/fileops.js TS2339 Property 'oldTags' does not exist on type '{ from: any; to: any; caseOnly: boolean; } | { from: any; to: any; }'.
+desktop/fileops.js TS2741 Property 'data' is missing in type '{ mime: any; ref: string; }' but required in type '{ mime: any; data: string; }'.
+desktop/main.js TS2339 Property 'replace' does not exist on type 'typeof import'.
+desktop/main.js TS2339 Property 'replace' does not exist on type 'typeof import'.
+desktop/main.js TS2339 Property 'replace' does not exist on type 'typeof import'.
+desktop/musicwindow.js TS2339 Property 'waiting' does not exist on type 'Worker'.
+desktop/musicwindow.js TS2339 Property 'waiting' does not exist on type 'Worker'.
+desktop/musicwindow.js TS2339 Property 'waiting' does not exist on type 'Worker'.
+desktop/musicwindow.js TS2339 Property 'waiting' does not exist on type 'Worker'.
+desktop/musicwindow.js TS2339 Property 'waiting' does not exist on type 'Worker'.
+desktop/plexfix.js TS2305 Module '"../app/js/parser.js"' has no exported member 'SUB_EXT'.
+desktop/plexfix.js TS2305 Module '"../app/js/parser.js"' has no exported member 'VIDEO_EXT'.
+desktop/plexfix.js TS2339 Property 'episodes' does not exist on type 'Map<any, any>'.
+desktop/plexfix.js TS2339 Property 'episodes' does not exist on type 'Map<any, any>'.
+desktop/plexfix.js TS2339 Property 'episodes' does not exist on type 'Map<any, any>'.
+desktop/plexfix.js TS2339 Property 'episodes' does not exist on type 'Map<any, any>'.
+desktop/plexfix.js TS2339 Property 'error' does not exist on type '{ path: string; }'.
+desktop/plexfix.js TS2339 Property 'ok' does not exist on type '{ path: string; }'.
+desktop/plexfix.js TS2339 Property 'rescanned' does not exist on type 'any[]'.
+desktop/plexfix.js TS2339 Property 'rescanned' does not exist on type 'any[]'.
+desktop/plexfix.js TS2339 Property 'rescanned' does not exist on type 'any[]'.
+desktop/plexfix.js TS2339 Property 'rescanned' does not exist on type 'any[]'.
+desktop/plexfix.js TS2339 Property 'rescanned' does not exist on type 'any[]'.
+desktop/plexfix.js TS2339 Property 'rescanned' does not exist on type 'any[]'.
+desktop/plexsend.js TS2305 Module '"../app/js/parser.js"' has no exported member 'AUDIO_EXT'.
+desktop/plexsend.js TS2305 Module '"../app/js/parser.js"' has no exported member 'LYRICS_EXT'.
+desktop/plexsend.js TS2305 Module '"../app/js/parser.js"' has no exported member 'SUB_EXT'.
+desktop/plexsend.js TS2305 Module '"../app/js/parser.js"' has no exported member 'VIDEO_EXT'.
+desktop/preload.js TS2339 Property 'closest' does not exist on type 'EventTarget'.
+desktop/preload.js TS2339 Property 'closest' does not exist on type 'EventTarget'.
+desktop/recutwindow.js TS2339 Property 'afterRemote' does not exist on type '{ source: any; before: any; after: any; } & { at: any; }'.
+desktop/recutwindow.js TS2339 Property 'at' does not exist on type '{ card: any; at?: undefined; exact?: undefined; } | { card: number; at: number; exact: boolean; } | { card: any; }'.
+desktop/recutwindow.js TS2339 Property 'at' does not exist on type '{ card: any; at?: undefined; exact?: undefined; } | { card: number; at: number; exact: boolean; } | { card: any; }'.
+desktop/recutwindow.js TS2339 Property 'beforeRemote' does not exist on type '{ source: any; before: any; after: any; } & { at: any; }'.
+desktop/remoteread.js TS2339 Property 'port' does not exist on type 'string | AddressInfo'.
+desktop/remoteread.js TS2769 No overload matches this call.
+desktop/safecopy.js TS2339 Property 'code' does not exist on type 'Error'.
+desktop/scan.js TS2322 Type '"11"' is not assignable to type 'PSM'.
+desktop/scan.js TS2339 Property 'blacks' does not exist on type '{ t: any; start: any; secs: number; }[]'.
+desktop/scan.js TS2339 Property 'entry' does not exist on type 'never'.
+desktop/scan.js TS2339 Property 'fromChapter' does not exist on type '{ t: any; start: any; secs: number; }'.
+desktop/scan.js TS2339 Property 'longer' does not exist on type 'never'.
+desktop/scan.js TS2339 Property 'longer' does not exist on type 'never'.
+desktop/scan.js TS2339 Property 'read' does not exist on type '{ t: number; start: number; secs: number; probe: boolean; onlyHit: boolean; minScore: number; deferWeak: boolean; frame:
+desktop/scan.js TS2339 Property 'read' does not exist on type '{ t: number; start: number; secs: number; probe: boolean; onlyHit: boolean; minScore: number; deferWeak: boolean; frame:
+desktop/scan.js TS2339 Property 'score' does not exist on type 'never'.
+desktop/scan.js TS2339 Property 'score' does not exist on type 'never'.
+desktop/scan.js TS2339 Property 'score' does not exist on type 'never'.
+desktop/scan.js TS2339 Property 'weakHit' does not exist on type '{ t: number; start: number; secs: number; probe: boolean; onlyHit: boolean; minScore: number; deferWeak: boolean; fra
+desktop/scan.js TS2345 Argument of type '{ part: number; t: any; hit: any; }' is not assignable to parameter of type '{ part: number; t: any; hit: never; }'.
+desktop/scanpics.js TS2339 Property 'cy' does not exist on type '{ x0: any; x1: number; y0: any; y1: number; px: Int32Array<ArrayBuffer>; fill: number; }'.
+desktop/scanpics.js TS2339 Property 'cy' does not exist on type '{ x0: any; x1: number; y0: any; y1: number; px: Int32Array<ArrayBuffer>; fill: number; }'.
+desktop/scanpics.js TS2339 Property 'cy' does not exist on type '{ x0: any; x1: number; y0: any; y1: number; px: Int32Array<ArrayBuffer>; fill: number; }'.
+desktop/scanpics.js TS2339 Property 'cy' does not exist on type '{ x0: any; x1: number; y0: any; y1: number; px: Int32Array<ArrayBuffer>; fill: number; }'.
+desktop/scanpics.js TS2339 Property 'cy' does not exist on type '{ x0: any; x1: number; y0: any; y1: number; px: Int32Array<ArrayBuffer>; fill: number; }'.
+desktop/scanpics.js TS2339 Property 'fill' does not exist on type '{ x0: any; x1: number; y0: any; y1: number; px: Int32Array<ArrayBuffer>; fill: number; } | { x0: number; x1: number; y0:
+desktop/scanpics.js TS2339 Property 'fill' does not exist on type '{ x0: any; x1: number; y0: any; y1: number; px: Int32Array<ArrayBuffer>; fill: number; } | { x0: number; x1: number; y0:
+desktop/scanpics.js TS2339 Property 'lettering' does not exist on type 'Buffer<ArrayBuffer>[]'.
+desktop/scanpics.js TS2339 Property 'pos' does not exist on type '{ m: ({ x0: any; x1: number; y0: any; y1: number; px: Int32Array<ArrayBuffer>; fill: number; } | { x0: number; x1: number
+desktop/scanpics.js TS2339 Property 'pos' does not exist on type '{ m: ({ x0: any; x1: number; y0: any; y1: number; px: Int32Array<ArrayBuffer>; fill: number; } | { x0: number; x1: number
+desktop/scanpics.js TS2339 Property 'pos' does not exist on type '{ m: ({ x0: any; x1: number; y0: any; y1: number; px: Int32Array<ArrayBuffer>; fill: number; } | { x0: number; x1: number
+desktop/scanpics.js TS2339 Property 'preview' does not exist on type 'Buffer<ArrayBuffer>[]'.
+desktop/server.js TS2339 Property 'code' does not exist on type 'Error'.
+desktop/server.js TS2339 Property 'code' does not exist on type 'Error'.
+desktop/server.js TS2339 Property 'shelf' does not exist on type 'Error'.
+desktop/server.js TS2339 Property 'stallMs' does not exist on type 'Session'.
+desktop/server.js TS2339 Property 'stallMs' does not exist on type 'Session'.
+desktop/server.js TS2339 Property 'tune' does not exist on type 'Session'.
+desktop/server.js TS2339 Property 'tune' does not exist on type 'Session'.
+desktop/server.js TS2345 Argument of type '(value: any) => void' is not assignable to parameter of type '() => void'.
+desktop/showcheck.js TS2305 Module '"../app/js/parser.js"' has no exported member 'VIDEO_EXT'.
+desktop/space.js TS2339 Property 'code' does not exist on type 'Error'.
+desktop/splitwindow.js TS2349 This expression is not callable.
+desktop/subs.js TS2769 No overload matches this call.
+desktop/tags.js TS2305 Module '"../app/js/parser.js"' has no exported member 'AUDIO_EXT'.
+desktop/updates.js TS2345 Argument of type '(value: any) => void' is not assignable to parameter of type '() => void'.
+desktop/videoconvert.js TS2339 Property 'now' does not exist on type 'never'.
+desktop/videoconvert.js TS2339 Property 'now' does not exist on type 'never'.
+desktop/videoconvert.js TS2339 Property 'now' does not exist on type 'never'.
+desktop/videoconvert.js TS2339 Property 'now' does not exist on type 'never'.
+desktop/videoconvert.js TS2339 Property 's' does not exist on type 'never'.
+desktop/videoconvert.js TS2339 Property 's' does not exist on type 'never'.
+desktop/videoconvert.js TS2339 Property 's' does not exist on type 'never'.
+desktop/videoconvert.js TS2339 Property 's' does not exist on type 'never'.
+desktop/xferpool.js TS2339 Property 'code' does not exist on type 'Error'.

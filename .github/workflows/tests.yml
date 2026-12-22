@@ -1,0 +1,89 @@
+name: Tests
+
+# Every pull request, and every change that reaches main: the linter, the type checker, all the tests on Windows,
+# the real-window tests, and the ones that need a real OpenSSH server (Linux).
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    name: Linter and types
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run lint
+      - run: npm run types
+      - name: Known security problems in what Shelf ships with
+        run: npm audit --omit=dev --audit-level=moderate
+
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      # (Packages' own install scripts are skipped, as in the build: only ffmpeg's and Electron's downloads are needed.)
+      - name: Install
+        shell: bash
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          node node_modules/ffmpeg-static/install.js
+          node node_modules/electron/install.js
+          node scripts/get-fpcalc.js
+          node scripts/get-whisper.js
+      - name: Tests
+        run: npm test
+      - name: Real-window tests
+        if: success() || failure()
+        run: npm run test:window
+
+  server:
+    name: Real OpenSSH server (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q openssh-server xvfb
+          npm ci --ignore-scripts --no-audit --no-fund
+          node node_modules/ffmpeg-static/install.js
+          node node_modules/electron/install.js
+      # These make their own user, port and host key, so they run as root. Skipping one is a failure here.
+      - name: Server and Send to Plex tests
+        # (Named one by one: this sudo doesn't pass the rest of the environment on.)
+        run: sudo env "PATH=$PATH" GITHUB_ACTIONS=true SHELF_MUST_RUN=server.test,plexsend.test node scripts/test.js server.test plexsend ssh-loopback health crash
+      - name: Send to Plex, clicked through in the app
+        if: success() || failure()
+        run: sudo env "PATH=$PATH" GITHUB_ACTIONS=true SHELF_MUST_RUN=send.smoke xvfb-run -a node scripts/test.js --window send.smoke

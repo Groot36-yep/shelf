@@ -16,6 +16,7 @@
 const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
+const { place, copyChecked } = require('./safecopy.js');
 const os = require('os');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
@@ -118,11 +119,10 @@ async function fix(before, after, at, beforeOut, afterOut) {
 // Into place, never over a file that's there (across drives too).
 async function move(from, to) {
   if (fs.existsSync(to)) throw Object.assign(new Error('A file with this name already exists: ' + path.basename(to)), { code: 'EEXIST' });
-  try { await fsp.rename(from, to); } catch (e) {
-    if (e.code !== 'EXDEV') throw e;
-    await fsp.copyFile(from, to, fs.constants.COPYFILE_EXCL);
-    await fsp.unlink(from).catch(() => {});
-  }
+  const [a, b] = await Promise.all([fsp.stat(from), fsp.stat(path.dirname(to))]);
+  if (a.dev === b.dev) return place(from, to);
+  await copyChecked(from, to); // (another drive: copied under a temporary name, read back, then named)
+  await fsp.unlink(from).catch(() => {}); // (it's in a temporary folder that's deleted next anyway)
 }
 /**
  * The server's copies replaced with the put-right files: files [{ local, remote }] (a pair), over one SSH session `s`

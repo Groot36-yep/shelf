@@ -15,7 +15,7 @@ const ff = require('ffmpeg-static');
 let passed = 0;
 const ok = (m) => { passed++; console.log('  ✓ ' + m); };
 const FPCALC = path.join(__dirname, '..', 'build', 'bin', process.platform === 'win32' ? 'fpcalc.exe' : 'fpcalc');
-if (!fs.existsSync(FPCALC)) { console.log('acoustid checks skipped (run node scripts/get-fpcalc.js first)'); process.exit(0); }
+if (!fs.existsSync(FPCALC)) { console.log('acoustid checks skipped (run node scripts/get-fpcalc.js first)'); process.exit(77); }
 
 const bodies = [];
 const srv = http.createServer((req, res) => {

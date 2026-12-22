@@ -10,7 +10,7 @@
   if (!native || !native.xferStart) return;
 
   var WIN = native.platform === 'win32';
-  function $(id) { return document.getElementById(id); }
+  var U = window.ShelfUtil, $ = U.$, shelf = U.shelf, toast = U.toast, why = U.why, eta = U.eta;
   function el(tag, attrs, kids) {
     var n = document.createElement(tag);
     Object.keys(attrs || {}).forEach(function (k) {
@@ -20,14 +20,6 @@
     });
     (kids || []).forEach(function (c) { if (c) n.appendChild(typeof c === 'string' ? document.createTextNode(c) : c); });
     return n;
-  }
-  function shelf() { return window.Shelf || null; }
-  function toast(m) { if (shelf() && shelf().toast) shelf().toast(m); }
-  // Problems arrive as "Error invoking remote method 'x': Error: [CODE] Plain words".
-  function why(e) {
-    var m = String((e && e.message) || e || '').replace(/^Error invoking remote method '[^']*':\s*/, '').replace(/^\w*Error:\s*/, '');
-    var c = /^\[([A-Z_]+)\]\s*/.exec(m);
-    return { code: c ? c[1] : 'OTHER', text: c ? m.slice(c[0].length) : m };
   }
   function size(b) {
     if (!(b > 0)) return '0 KB';
@@ -43,14 +35,6 @@
     if (d.getFullYear() !== now.getFullYear()) opts.year = 'numeric';
     else { opts.hour = '2-digit'; opts.minute = '2-digit'; }
     return d.toLocaleString(undefined, opts);
-  }
-  function eta(secs) {
-    if (!(secs > 0) || !isFinite(secs)) return '';
-    if (secs < 50) return 'a few seconds left';
-    if (secs < 90) return 'about a minute left';
-    if (secs < 3600) return 'about ' + Math.round(secs / 60) + ' min left';
-    var h = Math.floor(secs / 3600), m = Math.round((secs % 3600) / 60);
-    return 'about ' + h + ' h' + (m ? ' ' + m + ' min' : '') + ' left';
   }
   function plural(n, one, many) { return n.toLocaleString() + ' ' + (n === 1 ? one : (many || one + 's')); }
   function quoteList(names, total) {
@@ -539,7 +523,7 @@
       done();
       if (!plan.files && !plan.folders) { toast(plan.blocked.length ? plan.blocked[0] : 'Nothing to copy there.'); return; }
       var different = plan.conflicts - plan.same;
-      var full = direction === 'up' && plan.free != null && plan.free < plan.bytes;
+      var full = plan.free != null && plan.free < plan.bytes;
       if (!different && !full) return go(plan, { same: 'skip', other: 'skip' });
       return askConflicts(plan, where, dest, toSide, full).then(function (policy) { if (policy) go(plan, policy); });
     }, function (e) { done(); toast(why(e).text || 'Couldn’t start that copy.'); });
@@ -566,17 +550,20 @@
     d.appendChild(form);
     document.body.appendChild(d);
     return new Promise(function (resolve) {
-      var answered = false;
+      var answered = false, gone = false;
+      // Back to the list, once. (Not left to the "close" event alone: it comes with the next frame that's drawn, which
+      // can be late, and until then the keys would do nothing.)
+      var away = function () { if (gone) return; gone = true; d.remove(); var p = panes[lastSide]; if (p.el) p.el.list.focus(); };
       form.addEventListener('submit', function (e) {
         var yes = e.submitter && e.submitter.value === 'ok';
         if (!yes) return;
         if (o.check) {
           e.preventDefault();
           okBtn.disabled = true; err.hidden = true;
-          Promise.resolve(o.check()).then(function (v) { answered = true; resolve(v); d.close(); }, function (x) { okBtn.disabled = false; err.textContent = why(x).text; err.hidden = false; });
+          Promise.resolve(o.check()).then(function (v) { answered = true; resolve(v); d.close(); away(); }, function (x) { okBtn.disabled = false; err.textContent = why(x).text; err.hidden = false; });
         } else { answered = true; resolve(o.value ? o.value() : true); }
       });
-      d.addEventListener('close', function () { if (!answered) resolve(null); d.remove(); var p = panes[lastSide]; if (p.el) p.el.list.focus(); });
+      d.addEventListener('close', function () { if (!answered) resolve(null); away(); });
       d.showModal();
       if (o.focus) { o.focus.focus(); if (o.focus.select) o.focus.select(); }
     });
@@ -597,7 +584,7 @@
     }));
     var same = el('input', { type: 'checkbox', id: 'xfSkipSame', checked: true });
     var body = [];
-    if (full) body.push(el('p', { class: 'xf-warn', text: 'There may not be enough room on the server: ' + size(plan.free) + ' free, and this is ' + size(plan.bytes) + '.' }));
+    if (full) body.push(el('p', { class: 'xf-warn', text: 'There may not be enough room on ' + (toSide === 'server' ? 'the server' : 'this PC') + ': ' + size(plan.free) + ' free, and this is ' + size(plan.bytes) + '.' }));
     if (different) {
       body.push(el('p', { class: 'xf-names muted', text: quoteList(plan.names, different) }));
       body.push(radios);
@@ -718,6 +705,7 @@
     var pct = j.bytesTotal ? Math.floor(100 * j.bytesDone / j.bytesTotal) : 0;
     if (j.state === 'running') {
       if (j.note) return { text: j.note, tone: 'warn' };
+      if (j.phase === 'health') return { text: 'Making sure the video is whole…' };
       if (j.phase === 'check') return { text: 'Checking the copy…' };
       var bits = [size(j.bytesDone) + ' of ' + size(j.bytesTotal)];
       if (j.rate > 0) bits.push(size(j.rate) + '/s');
