@@ -17,7 +17,7 @@ const FONT = ['/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf', '/usr/sha
 // A fake cartoon: moving test picture, with a title card (coloured screen + big title) at given times.
 function fakeEpisode(file, secs, cards) {
   const vf = cards.map(([t, title, bg]) => `drawbox=enable='between(t,${t},${t + 4})':color=${bg}:t=fill,drawtext=enable='between(t,${t},${t + 4})':text='${title}':fontfile=${FONT}:fontsize=52:fontcolor=yellow:borderw=4:bordercolor=0x5a2d0c:x=(w-tw)/2:y=(h-th)/2`).join(',') || 'null';
-  execFileSync(process.env.FFMPEG || 'ffmpeg', ['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', `testsrc2=s=480x270:r=6:d=${secs}`, '-vf', vf, '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '18', file]);
+  execFileSync(process.env.FFMPEG || require('ffmpeg-static'), ['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', `testsrc2=s=480x270:r=6:d=${secs}`, '-vf', vf, '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '18', file]);
 }
 
 (async () => {

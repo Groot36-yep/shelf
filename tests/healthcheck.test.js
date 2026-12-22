@@ -17,8 +17,10 @@ let n = 0;
 const ok = (what) => { n++; console.log('  ✓ ' + what); };
 
 (async () => {
-  const good = path.join(dir, 'good.mkv');
-  execFileSync(ff, ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=1280x720:r=24:d=60', '-f', 'lavfi', '-i', 'sine=d=60', '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '48', '-b:v', '12M', '-minrate', '12M', '-maxrate', '12M', '-bufsize', '12M', '-x264-params', 'nal-hrd=cbr', '-c:a', 'aac', good]);
+  // Three minutes, made by playing one minute three times (long enough that the moments looked at are a small part of it).
+  const minute = path.join(dir, 'minute.mkv'), good = path.join(dir, 'good.mkv');
+  execFileSync(ff, ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=1280x720:r=24:d=60', '-f', 'lavfi', '-i', 'sine=d=60', '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '48', '-b:v', '12M', '-minrate', '12M', '-maxrate', '12M', '-bufsize', '12M', '-x264-params', 'nal-hrd=cbr', '-c:a', 'aac', minute]);
+  execFileSync(ff, ['-v', 'error', '-y', '-stream_loop', '2', '-i', minute, '-c', 'copy', good]); fs.rmSync(minute);
   const bytes = fs.readFileSync(good), zeros = Buffer.from(bytes); zeros.fill(0, Math.floor(bytes.length / 2));
   const content = {};
   for (let i = 1; i <= 8; i++) content[DIR + 'Show X - S01E0' + i + '.mkv'] = i === 3 ? bytes.subarray(0, Math.floor(bytes.length * 0.7)) : i === 6 ? zeros : bytes;
@@ -66,8 +68,8 @@ const ok = (what) => { n++; console.log('  ✓ ' + what); };
   r = await scan();
   const read = srv.reads.bytes - before;
   assert.strictEqual(r.before, 7); assert.strictEqual(names(r, 'bad'), 'E06');
-  console.log('    one 90 MB video checked by reading ' + Math.round(read / 1e6) + ' MB of ' + Math.round(bytes.length / 1e6));
-  assert.ok(read < bytes.length * 0.75, 'not the whole video');
+  console.log('    one video checked by reading ' + Math.round(read / 1e6) + ' MB of ' + Math.round(bytes.length / 1e6));
+  assert.ok(read < bytes.length * 0.5, 'not the whole video');
   ok('videos that haven’t changed aren’t read again; the one that was replaced is, and it’s fine now');
 
   // 3. Stop, half-way.

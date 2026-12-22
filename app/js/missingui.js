@@ -225,7 +225,7 @@
     if (!st.copy) return;
     try { navigator.clipboard.writeText(st.copy).then(function () { if (shelf()) shelf().toast('Copied the missing episodes.'); }, function () {}); } catch (e) { /* no clipboard */ }
   });
-  $('missingSheet').addEventListener('close', function () { st.run++; });
+  $('missingSheet').addEventListener('close', function () { if (!$('missingSheet').open) st.run++; });
   var btn = $('missingBtn');
   if (btn) btn.addEventListener('click', function () { open(null); });
 

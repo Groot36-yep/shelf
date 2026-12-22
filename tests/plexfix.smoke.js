@@ -53,6 +53,7 @@ const EPS = [[1, 'Stanley S. SquarePants'], [2, 'Spy Buddies'], [3, 'Rise and Sh
     return route.continue();
   });
   await win.waitForLoadState();
+  await require('./lateclose')(win);
   await win.click('#menuBtn'); await win.click('#mainMenu [data-open=settings]');
   await win.click('#setTabs [data-page=keys]'); await win.fill('#keyInput', 'test-key'); await win.dispatchEvent('#keyInput', 'change');
   await sleep(300);

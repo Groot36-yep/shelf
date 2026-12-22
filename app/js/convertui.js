@@ -389,6 +389,7 @@
   $('vcAddList').addEventListener('click', function () { var n = addFiles(listVideos()); if (!n && shelf()) shelf().toast('They’re all here already.'); look(); });
   $('vcSheet').addEventListener('cancel', function (e) { if (st.running) e.preventDefault(); });
   $('vcSheet').addEventListener('close', function () {
+    if ($('vcSheet').open) return; // a late one, from before it was opened again
     if (st.running) { st.stop = true; native.vcCancel(); }
     if (st.estimating) { native.vcCancel(); st.estimating = null; }
     st.run++;

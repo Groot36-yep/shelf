@@ -550,17 +550,20 @@
     d.appendChild(form);
     document.body.appendChild(d);
     return new Promise(function (resolve) {
-      var answered = false;
+      var answered = false, gone = false;
+      // Back to the list, once. (Not left to the "close" event alone: it comes with the next frame that's drawn, which
+      // can be late, and until then the keys would do nothing.)
+      var away = function () { if (gone) return; gone = true; d.remove(); var p = panes[lastSide]; if (p.el) p.el.list.focus(); };
       form.addEventListener('submit', function (e) {
         var yes = e.submitter && e.submitter.value === 'ok';
         if (!yes) return;
         if (o.check) {
           e.preventDefault();
           okBtn.disabled = true; err.hidden = true;
-          Promise.resolve(o.check()).then(function (v) { answered = true; resolve(v); d.close(); }, function (x) { okBtn.disabled = false; err.textContent = why(x).text; err.hidden = false; });
+          Promise.resolve(o.check()).then(function (v) { answered = true; resolve(v); d.close(); away(); }, function (x) { okBtn.disabled = false; err.textContent = why(x).text; err.hidden = false; });
         } else { answered = true; resolve(o.value ? o.value() : true); }
       });
-      d.addEventListener('close', function () { if (!answered) resolve(null); d.remove(); var p = panes[lastSide]; if (p.el) p.el.list.focus(); });
+      d.addEventListener('close', function () { if (!answered) resolve(null); away(); });
       d.showModal();
       if (o.focus) { o.focus.focus(); if (o.focus.select) o.focus.select(); }
     });

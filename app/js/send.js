@@ -595,6 +595,11 @@
       return g;
     }).sort(function (a, b) { return (a.movie - b.movie) || a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }); });
   }
+  // Runs fn when this dialog closes. A "close" event comes with the next frame that's drawn, so on a slow PC (or with
+  // the window covered) the one from before can come after the dialog is open again: that one doesn't count.
+  function onceClosed(d, fn) {
+    d.addEventListener('close', function once() { if (d.open) return; d.removeEventListener('close', once); fn(); });
+  }
   // Which of them to fix (all ticked to start with): a show at a time, or season by season (open a show to see
   // its seasons). Resolves with the files picked, or null.
   function pickFixes(groups, said, all) {
@@ -664,7 +669,7 @@
         done = true; d.close();
         resolve(groups.reduce(function (a, g) { return g.seasons.reduce(function (b, s) { return picked[sk(g, s)] ? b.concat(s.files) : b; }, a); }, []));
       };
-      d.addEventListener('close', function once() { d.removeEventListener('close', once); if (!done) resolve(null); });
+      onceClosed(d, function () { if (!done) resolve(null); });
       d.showModal();
     });
   }
@@ -755,7 +760,7 @@
           toast('Set aside ' + ok.length + ' file' + (ok.length === 1 ? '' : 's') + ' on your server' + (bad.length ? ', ' + bad.length + ' couldn’t be (' + bad[0].error + ')' : '') + '.' + (res.rescanned ? ' Plex is rescanning.' : '') + ' Undo puts them back.');
         }, function (e) { job.done(); toast(why(e).text || 'Couldn’t set them aside.'); }).then(resolve);
       };
-      d.addEventListener('close', function once() { d.removeEventListener('close', once); if (!done) resolve(); });
+      onceClosed(d, function () { if (!done) resolve(); });
       d.showModal();
     });
   }
@@ -827,7 +832,7 @@
           toast('Deleted ' + ok.length + ' file' + (ok.length === 1 ? '' : 's') + ', freeing ' + mb(total(freed)) + ' on your server' + (bad.length ? '. ' + bad.length + ' couldn’t be deleted (' + bad[0].error + ')' : '') + '.');
         }, function (e) { job.done(); toast(why(e).text || 'Couldn’t delete them.'); }).then(resolve);
       };
-      d.addEventListener('close', function once() { d.removeEventListener('close', once); if (!done) resolve(); });
+      onceClosed(d, function () { if (!done) resolve(); });
       d.showModal();
     });
   }
@@ -899,7 +904,7 @@
             : (res.stopped ? 'Stopped.' : bad.length ? 'Couldn’t make them smaller: ' + bad[0].error : 'Nothing was changed.'));
         }, function (e) { if (unlisten) unlisten(); job.done(); toast(why(e).text || 'Couldn’t make them smaller.'); }).then(resolve);
       };
-      d.addEventListener('close', function once() { d.removeEventListener('close', once); if (!done) resolve(); });
+      onceClosed(d, function () { if (!done) resolve(); });
       d.showModal();
     });
   }

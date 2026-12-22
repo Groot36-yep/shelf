@@ -156,17 +156,19 @@ if (canRun) {
       const part = path.join(path.dirname(remote), '.Resume (2020).mkv.shelf-part');
       assert.ok(fs.existsSync(part) && !fs.existsSync(remote));
       const r = await s.upload(f, remote, {});
-      assert.ok(r.resumed > (8 << 20) - (4 << 20), 'resumed from ' + r.resumed);
+      // (It backs up past every piece that was still on its way, so there can't be a gap.)
+      assert.ok(r.resumed > 0 && r.resumed <= (8 << 20) + (4 << 20), 'resumed from ' + r.resumed);
       assert.strictEqual(r.checked, 'sha256');
     } finally { s.close(); }
     assert.strictEqual(sha(remote), sha(f));
   });
   test('a damaged half-sent file is caught by the checksum and removed', async () => {
-    const f = await randomFile('bad.mkv', 3 << 20);
+    const f = await randomFile('bad.mkv', 24 << 20);
     const remote = media + '/Movies/Bad (2020)/Bad (2020).mkv';
     fs.mkdirSync(path.dirname(remote), { recursive: true });
     const part = path.join(path.dirname(remote), '.Bad (2020).mkv.shelf-part');
-    fs.writeFileSync(part, crypto.randomBytes(1 << 20)); execFileSync('chown', ['-R', USER, path.dirname(remote)]);
+    fs.writeFileSync(part, crypto.randomBytes(20 << 20)); // (more than it backs up, so some of it would be kept)
+    execFileSync('chown', ['-R', USER, path.dirname(remote)]);
     const s = await S.connect(opts({ privateKey: key.private, pinned: hostFp }));
     try {
       await assert.rejects(s.upload(f, remote, {}), (e) => e.code === 'BAD_COPY');
@@ -211,7 +213,7 @@ if (canRun) {
       const token = await S.findPlexToken(s);
       assert.strictEqual(token, 'tok123abcXYZ');
       const libs = await S.plexLibraries(s, token);
-      assert.deepStrictEqual(libs.map((l) => [l.kind, l.title, l.folders[0]]), [['movies', 'Movies', media + '/Movies'], ['tv', 'TV Shows', media + '/TV']]);
+      assert.deepStrictEqual(libs.map((l) => [l.kind, l.title, l.folders[0]]), [['movies', 'Movies', media + '/Movies'], ['tv', 'TV Shows', media + '/TV'], ['music', 'Music', '/music']]);
       const n = await S.plexRefresh(s, token, libs, [media + '/TV/Bob’s Show', '/elsewhere/x']);
       assert.strictEqual(n, 1);
       assert.deepStrictEqual(asked[asked.length - 1], ['/library/sections/2/refresh?path=' + encodeURIComponent(media + '/TV/Bob’s Show'), 'tok123abcXYZ']);

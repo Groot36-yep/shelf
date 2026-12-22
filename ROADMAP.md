@@ -23,6 +23,8 @@ Where things stand, and what's left to do. Newest first.
 - **A new Tools menu** holds the tools for your videos and your server; ⚙ keeps settings, help and updates.
 - **Easier to read**: darker small text in both looks, light and dark; nothing under 11 px; small links are easier to hit.
   A file that needs you keeps its name in the list, with the reason under it.
+- **Fixed**: on a slow PC, or with the window covered, Fix My Plex Library could add nothing when you clicked Add Files,
+  and keys like F2 in Server Files could do nothing right after making a folder.
 - **For whoever works on Shelf**: the biggest files are split up (app.js, main.js, scan.js, parser.js). GitHub tests every
   pull request (Windows, real windows, a real SSH server), with a linter and a type checker. Skipped tests say so, and
   problems Shelf works around are noted in startup.log (never file names).

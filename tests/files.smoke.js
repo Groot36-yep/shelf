@@ -56,6 +56,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   win.on('pageerror', (e) => errors.push(String(e)));
   win.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
   await win.waitForLoadState();
+  await require('./lateclose')(win);
   await win.setViewportSize({ width: 1320, height: 840 }).catch(() => {});
   const names = (side) => win.$$eval('.xf-pane[data-side=' + side + '] .xf-row .xf-name', (r) => r.map((x) => x.textContent));
   const crumbs = (side) => win.$$eval('.xf-pane[data-side=' + side + '] .xf-crumb', (r) => r.map((x) => x.textContent));

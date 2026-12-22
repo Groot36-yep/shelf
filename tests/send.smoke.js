@@ -65,11 +65,12 @@ async function until(fn, ms, what) {
     const step = () => win.evaluate(() => document.getElementById('svBox').dataset.step);
     const visible = (sel) => win.isVisible(sel);
 
-    // Before setup: the button is there, and leads to setup.
-    assert.ok(await visible('#sendBtn'), 'Send to Plex is always in the toolbar');
+    // Before setup: the server is in the toolbar, and Send to Plex (there once there are files) leads to setup.
+    assert.ok(await visible('#serverStatus'), 'the Plex server is always in the toolbar');
     assert.strictEqual(await win.textContent('#serverName'), 'Plex server');
     await win.click('#chooseFolder');
     await until(() => win.evaluate(() => window.Shelf.items().length === 2 && window.Shelf.items().every((i) => i.status !== 'pending' && i.status !== 'matching')), 15000, 'matching');
+    assert.ok(await visible('#sendBtn'), 'Send to Plex is there once there are files');
     await win.click('#sendBtn');
     await until(() => win.evaluate(() => document.getElementById('serverSheet').open), 5000, 'setup to open');
 
