@@ -165,7 +165,9 @@ function fakeSingle(file) {
   // Set Cut Here moves the cut only by the button (#2.9)
   await win.evaluate(() => ShelfEditor._state().sel = 0);
   await win.evaluate(() => { const st = ShelfEditor._state(); st.t = 640; });
-  await win.click('#edCutHere'); await sleep(1200);
+  await win.click('#edCutHere');
+  // (It looks for a silent moment first, which takes longer on a busy PC.)
+  await win.waitForFunction(() => Math.abs(ShelfEditor._state().cuts[0] - 640) < 6, null, { timeout: 15000 }).catch(() => {});
   s = await ed();
   assert.ok(Math.abs(s.cuts[0] - 640) < 6, 'cut moved to the playhead (snapped): ' + s.cuts[0]);
   // ...and back to Shelf's spot

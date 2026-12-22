@@ -11,6 +11,17 @@ Where things stand, and what's left to do. Newest first.
 - **Accuracy on shows nobody tuned for**: Phineas and Ferb seasons 2–4 are kept aside for this (65 of 67 right, but their
   file names were already good). Don't tune against them. Still to do: a few more shows, with file names that don't help.
 
+## Done (3.0.0)
+- **A new look.** Your shows are posters on a shelf, and the window takes on their colours. Questions open right under the
+  file they're about, and a Needs You view gathers them. The Living Room look is restyled to match. Nothing was removed.
+- **Reading title cards has its own screen**: each card is shown as it's found.
+- **Read Title Cards is much faster**: a new reader runs on your graphics card (or the processor without one). On the 13
+  test sets it takes 17 minutes instead of 60: about 6 times as fast from an SSD, 1.3 to 7 times from a hard disk. Shows
+  without title cards gain least, because Shelf has to listen to them.
+  If the graphics card is too slow, short of memory or stops answering, the processor takes over by itself.
+- **Asks when a season's file names can't be trusted**: if the cards show that some files in a season are misnamed, Shelf
+  asks about the ones it knows only by their name.
+
 ## Done (2.18.0)
 - **Check Video Health…** (Tools menu): finds videos that are cut off, scrambled, half empty, or can't be played, on your
   Plex server (everything already there, over SSH, reading only a few moments of each) or in a folder on this PC.

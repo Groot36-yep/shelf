@@ -65,7 +65,7 @@ function makeNode(tag, id) {
 }
 
 // What index.html loads before app.js.
-const runUtil = (sandbox) => ['util', 'updatesui', 'readerui', 'settingsui', 'reviewui', 'undoui', 'needsui', 'renameui', 'episodeui', 'fixui'].forEach((f) => vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'app', 'js', f + '.js'), 'utf8'), sandbox));
+const runUtil = (sandbox) => ['util', 'updatesui', 'readerui', 'stripui', 'settingsui', 'reviewui', 'undoui', 'needsui', 'renameui', 'episodeui', 'fixui'].forEach((f) => vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'app', 'js', f + '.js'), 'utf8'), sandbox));
 function makeSandbox(nativeOverrides) {
   const byId = new Map();
   const getEl = (id) => {

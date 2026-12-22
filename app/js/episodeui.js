@@ -136,7 +136,8 @@ window.ShelfEpisodes = function (app) {
   // A title card's frame (fetched only for videos you let Shelf look inside; kept in memory).
   function cardFrame(v, t, w) {
     v._frames = v._frames || {};
-    var key = t.toFixed(2) + '@' + w;
+    var key = t.toFixed(2) + '@' + w, had = w <= 240 && (v._cardPics || []).filter(function (p) { return Math.abs(p.t - t) < 0.6; })[0];
+    if (had) return Promise.resolve(had.url); // (the reader's own picture of it)
     if (!v._frames[key]) {
       v._frames[key] = (native.cardFrame ? native.cardFrame(v.fullPath, t, w) : Promise.resolve(null)).then(function (bytes) {
         return bytes ? URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' })) : null;

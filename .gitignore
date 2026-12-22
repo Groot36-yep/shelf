@@ -6,3 +6,4 @@ dist/
 .env
 *.key
 build/bin/
+dist-test/

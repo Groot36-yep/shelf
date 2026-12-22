@@ -243,7 +243,7 @@
       if (c && c.url) showCover(box, c.url); else loadCover(a);
       return box;
     }
-    var TINTS = ['#F0C27E', '#E7A27C', '#D9C29C', '#C3C98F', '#E3B49A', '#D8B57E', '#B9C29A'];
+    var TINTS = ['#8FB9D1', '#9FC7B6', '#DCC884', '#C9ABCD', '#E3A897', '#ABB8E2', '#BCC994'];
     function tint(s) { var h = 0; for (var i = 0; i < (s || '').length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return TINTS[Math.abs(h) % TINTS.length]; }
     function initials(s) { return String(s || '♪').split(/\s+/).filter(Boolean).slice(0, 2).map(function (w) { return Array.from(w)[0]; }).join('').toUpperCase() || '♪'; }
 

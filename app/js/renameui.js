@@ -51,6 +51,18 @@ window.ShelfRename = function (app) {
     return Promise.all([native.canUndo(), native.plexLibraryCanUndo ? native.plexLibraryCanUndo() : false]).then(function (a) { return a[0] || a[1]; });
   }
 
+  // Videos with a loud start (a channel's logo): turned down, unless you say not to.
+  function quietRow(r) {
+    var qs = r.filter(function (i) { return i.loudStart && !i.remote && i.fullPath; });
+    $('renameQuietRow').hidden = !qs.length || settings.mode === 'link';
+    if (qs.length) {
+      $('renameQuiet').checked = settings.quietStarts !== false;
+      $('renameQuietLabel').textContent = 'Turn down the loud start of ' + qs.length + ' video' + (qs.length === 1 ? '' : 's');
+      $('renameQuietHelp').textContent = 'A logo before the episode much louder than the show (like Nickelodeon’s) is brought down to the show’s level. Only the sound changes. ' +
+        (settings.mode === 'move' ? 'The originals go to the Recycle Bin.' : 'Your originals stay as they are.');
+    }
+  }
+
   function prepareRename() {
     refreshDupes();
     var r = readyItems();
@@ -79,15 +91,8 @@ window.ShelfRename = function (app) {
       $('renameSummary').textContent += ' ' + onServer + ' file' + (onServer === 1 ? ' is' : 's are') + ' on your Plex server and will be renamed there, then Plex rescans.' +
         (cutThere ? ' ' + cutThere + ' of them will be split there: each is read over SSH, cut on this PC (no re-encoding), and its pieces sent back and checked. The originals are kept on the server.' : ' Nothing is copied.');
     }
-    // Videos with a loud start (a channel's logo): turned down, unless you say not to.
-    var qs = r.filter(function (i) { return i.loudStart && !i.remote && i.fullPath; });
-    $('renameQuietRow').hidden = !qs.length || settings.mode === 'link';
-    if (qs.length) {
-      $('renameQuiet').checked = settings.quietStarts !== false;
-      $('renameQuietLabel').textContent = 'Turn down the loud start of ' + qs.length + ' video' + (qs.length === 1 ? '' : 's');
-      $('renameQuietHelp').textContent = 'A logo before the episode much louder than the show (like Nickelodeon’s) is brought down to the show’s level. Only the sound changes. ' +
-        (settings.mode === 'move' ? 'The originals go to the Recycle Bin.' : 'Your originals stay as they are.');
-    }
+    quietRow(r);
+    if (native.loudDone) native.loudDone().then(function () { quietRow(r); });
     // Videos whose sound tracks change (your language first, others removed, one added).
     var sn = r.filter(function (i) { return app.episodeUi.soundPlanFor(i); });
     $('renameSoundRow').hidden = !sn.length;

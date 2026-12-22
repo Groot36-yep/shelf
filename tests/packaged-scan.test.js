@@ -19,5 +19,14 @@ const P = require(path.join(asar, 'app', 'js', 'parser.js'));
   await scan.stopOcr();
   const found = r.texts.map((t) => P.matchCardText(t.texts, titles)).filter(Boolean).map((m) => m.entry.name);
   assert.deepStrictEqual(found, ['Jellyfishing']);
+
+  // The fast reader too: its engine and networks are in the build, and it reads the same card.
+  const eye = require(path.join(asar, 'desktop', 'cardeye.js'));
+  assert.ok(eye.available(), 'the fast title-card reader is missing from the build');
+  const lines = [];
+  const seen = await eye.look(path.join(__dirname, 'fixtures', 'fake-title-card.mkv'), { from: 0, len: 30 }, (f) => { lines.push(...f.lines.map((l) => l.text)); });
+  assert.ok(seen.read > 0 && lines.some((t) => /jellyfishing/i.test(t)), 'the fast reader read: ' + JSON.stringify(lines));
+  console.log('fast reader read the card (' + (eye.onGpu && eye.onGpu() ? 'graphics card' : 'processor') + ')');
+  eye.stop();
   console.log('packaged scan test passed (' + path.relative(ROOT, asar) + ')');
 })().catch((e) => { console.error('FAIL', e && (e.stack || e.message)); process.exit(1); });

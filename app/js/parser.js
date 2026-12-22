@@ -695,7 +695,17 @@
   // whole half-hour (two or three cartoons), and DVDs number things differently again.
   // Shelf trusts episode TITLES first, and only then the numbers.
 
+  // (The same few hundred titles are compared again for every file: each is worked out once.)
+  var normSeen = new Map();
   function normEp(s) {
+    var key = String(s || ''), had = normSeen.get(key);
+    if (had !== undefined) return had;
+    if (normSeen.size > 20000) normSeen.clear();
+    had = normEpNow(key);
+    normSeen.set(key, had);
+    return had;
+  }
+  function normEpNow(s) {
     // (A hyphen inside a word joins it: "Pre-Hibernation" and "Prehibernation" are the same title;
     // "♥" reads as "heart", and backticks/curly quotes act as apostrophes.)
     return ' ' + String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
@@ -851,6 +861,24 @@
    */
   /** A result whose title cards (or what was heard) name none of the episodes the file's name points to. */
   function nameWasOff(r) { return !!(r && r.nameOff); }
+  /* A season where a couple of files, by their title cards, hold other episodes than their names say: the names in it can't
+     be trusted. A file Shelf looked inside without finding a card, and so knows only by its name, is asked about.
+     (Titles in names and numbers in names apart: many releases have the right titles with numbers of their own.)
+     files: [{ parsed, looked, r }] of one season → the results, the doubtful ones no longer sure. */
+  function doubtNames(files, list) {
+    var read = files.filter(function (f) { return f.r && (f.r.how === 'card' || f.r.how === 'heard') && f.r.entries && (f.r.sure || f.r.entries.some(function (e) { return e.card != null; })); });
+    var titlesOff = read.filter(function (f) {
+      var m = f.parsed.episodeTitle && matchByTitle(f.parsed.episodeTitle, list, f.parsed.season);
+      return m && !m.entries.some(function (e) { return f.r.entries.some(function (x) { return x.season === e.season && x.number === e.number; }); });
+    }).length, numbersOff = read.filter(function (f) { return nameWasOff(f.r); }).length;
+    var off = function (n) { return n >= 2 && n >= read.length * 0.08; };
+    return files.map(function (f) {
+      var r = f.r, how = r && r.how;
+      if (!r || !r.sure || !f.looked || !(how === 'title' ? off(titlesOff) : (how === 'number' || how === 'halfhour') && off(numbersOff))) return r;
+      return Object.assign({}, r, { sure: false, note: 'Known only by its file name: no title card was found in it, and ' + (how === 'title' ? titlesOff : numbersOff) +
+        ' other files of this season hold different episodes than their names say. Check it, or use Inspect… to find its title cards.' });
+    });
+  }
   function resolveEpisode(parsed, list, ctx) {
     var r = resolveFrom(parsed, list, ctx);
     // Nothing listed where the name points ("S05E23E24" read as two half-hours of a season with fewer), no title card
@@ -1479,6 +1507,7 @@
     keepFor: keepFor,
     resolveEpisode: resolveEpisode,
     nameWasOff: nameWasOff,
+    doubtNames: doubtNames,
     matchByTitle: matchByTitle,
     cardSpot: cardSpot,
     boundarySpot: boundarySpot,

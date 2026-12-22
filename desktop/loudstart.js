@@ -9,7 +9,9 @@
  */
 'use strict';
 
+const os = require('os');
 const { spawn } = require('child_process');
+const { lost } = require('./note.js');
 
 const unpacked = (p) => p.replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
 const ffmpegPath = () => unpacked(require('ffmpeg-static'));
@@ -17,6 +19,8 @@ const ffmpegPath = () => unpacked(require('ffmpeg-static'));
 function ffmpeg(args, timeoutMs) {
   return new Promise((resolve, reject) => {
     const child = spawn(ffmpegPath(), ['-hide_banner', '-nostdin'].concat(args), { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+    // (Measuring is done in the background: whatever you're waiting for goes first.)
+    if (args.includes('ebur128') && child.pid) try { os.setPriority(child.pid, os.constants.priority.PRIORITY_LOW); } catch (e) { /* then it's as quick as the rest */ }
     let err = '';
     const timer = setTimeout(() => { child.kill(); reject(new Error('Took too long')); }, timeoutMs || 600000);
     child.stderr.on('data', (d) => { err += d; if (err.length > 8e6) err = err.slice(-4e6); });
@@ -67,18 +71,40 @@ function findLoudStart(rs, body) {
   return { start: Math.round(start * 10) / 10, end: Math.round(end * 10) / 10, loud: Math.round(loud * 10) / 10, body: Math.round(body * 10) / 10, gain };
 }
 
+/** Pure: could the first seconds hold a loud start at all? It ends in silence, so there must be some. (Whatever the episode's
+ *  own level is, findLoudStart never counts anything of -40 LUFS or more as quiet.) */
+function mightBeLoud(rs) {
+  for (let k = 1; k + 2 < rs.length && rs[k].t <= START_WITHIN + MAX_LEN + 2; k++) if (rs[k].m < -40 && rs[k + 1].m < -40 && rs[k + 2].m < -40) return true;
+  return false;
+}
+
 /** Measure a video on this computer: its loud start, or null. secs: its length (to know where the episode is). */
 async function measure(file, secs) {
   const d = secs || 0;
   if (d && d < 120) return null; // a clip, not an episode
   // The episode's own loudness: a few minutes from a little way in (past any opening).
   const from = d ? Math.min(120, d * 0.15) : 90, len = d ? Math.min(240, Math.max(60, d - from - 30)) : 240;
-  const [head, bodyLog] = await Promise.all([
-    ffmpeg(['-loglevel', 'info', '-protocol_whitelist', 'file', '-t', String(LOOK_SECS), '-i', file, '-map', '0:a:0', '-af', 'ebur128', '-f', 'null', '-'], 120000),
-    ffmpeg(['-loglevel', 'info', '-protocol_whitelist', 'file', '-ss', String(from), '-t', String(len), '-i', file, '-map', '0:a:0', '-af', 'ebur128', '-f', 'null', '-'], 240000)
-  ]);
-  return findLoudStart(readings(head), integrated(bodyLog));
+  // (Minutes of sound take a second or two to measure: only when the start could be a loud one.)
+  const head = readings(await ffmpeg(['-loglevel', 'info', '-protocol_whitelist', 'file', '-t', String(LOOK_SECS), '-i', file, '-map', '0:a:0', '-af', 'ebur128', '-f', 'null', '-'], 120000));
+  if (!mightBeLoud(head)) return null;
+  const bodyLog = await ffmpeg(['-loglevel', 'info', '-protocol_whitelist', 'file', '-ss', String(from), '-t', String(len), '-i', file, '-map', '0:a:0', '-af', 'ebur128', '-f', 'null', '-'], 240000);
+  return findLoudStart(head, integrated(bodyLog));
 }
+
+/* Many videos, measured in the background once their title cards are read (a second or so of processor time each, which
+   reading needs more). each(file, loudStart or null) as they come; done(): when none is left. */
+const waiting = [], AT_ONCE = Math.max(2, Math.min(6, os.cpus().length >> 1));
+let running = 0, idle = [];
+function next() {
+  while (running < AT_ONCE && waiting.length) {
+    const { file, secs, each } = waiting.shift();
+    running++;
+    measure(file, secs).catch(lost('measuring how loud a video starts')).then((q) => each(file, q || null)).finally(() => { running--; next(); });
+  }
+  if (!running && !waiting.length) { idle.forEach((f) => f()); idle = []; }
+}
+function later(videos, each) { for (const [file, secs] of videos) waiting.push({ file, secs, each }); next(); }
+const done = () => (running || waiting.length ? new Promise((r) => idle.push(r)) : Promise.resolve());
 
 // The sound tracks' kind and quality: each track read once without decoding it (a second or two), so its real
 // size gives its bit rate (Matroska files don't state one).
@@ -137,4 +163,4 @@ async function apply(from, to, cut, tracks) {
   await T.remake(from, to, plan, { cut: checkCut(cut), audio: a });
 }
 
-module.exports = { measure, apply, findLoudStart, readings, integrated, applyArgs, checkCut, encoderArgs, filterOf, leadIn };
+module.exports = { measure, later, done, apply, findLoudStart, mightBeLoud, readings, integrated, applyArgs, checkCut, encoderArgs, filterOf, leadIn };

@@ -31,6 +31,12 @@ function peekImage(im) {
   return { w, h, data: new Uint8ClampedArray(d.buffer, d.byteOffset, d.length) };
 }
 
+// What was read in a frame, and where: fractions of the picture's width and height.
+function readLines(ls) {
+  const n = (v, by) => Math.max(0, Math.min(1, (Number(v) || 0) / by));
+  return (Array.isArray(ls) ? ls : []).slice(0, 60).map((l) => ({ text: String((l && l.text) || '').slice(0, 120), x: n(l && l.x, 512), y: n(l && l.y, 384), w: n(l && l.w, 512), h: n(l && l.h, 384), a: Number(l && l.a) || 0 }));
+}
+
 contextBridge.exposeInMainWorld('shelfNative', {
   platform: process.platform,
   version: () => ipcRenderer.invoke('shelf:version'),
@@ -105,11 +111,14 @@ contextBridge.exposeInMainWorld('shelfNative', {
       kind: String(p.kind || ''), path: String(p.path || ''), paths: Array.isArray(p.paths) ? p.paths.map(String) : [],
       index: Number(p.index) || 0, total: Number(p.total) || 0, frac: Number(p.frac) || 0,
       file: String(p.file || ''), stopped: !!p.stopped, result: p.result && typeof p.result === 'object' ? p.result : null,
-      t: Number(p.t) || 0, part: Number(p.part) || 0, title: String(p.title || ''), image: peekImage(p.image)
+      t: Number(p.t) || 0, part: Number(p.part) || 0, title: String(p.title || ''), image: peekImage(p.image), lines: readLines(p.lines)
     });
     ipcRenderer.on('shelf:cardProgress', listener);
     return () => ipcRenderer.removeListener('shelf:cardProgress', listener);
   },
+  // How loud each video read starts (see loudstart.js), measured after the title cards; loudDone: when all are.
+  onLoudStart: (fn) => ipcRenderer.on('shelf:cardProgress', (e, p) => { if (p.kind === 'loud') fn(String(p.path || ''), p.loudStart && typeof p.loudStart === 'object' ? p.loudStart : null); }),
+  loudDone: () => ipcRenderer.invoke('shelf:loudDone'),
   // Send to Plex: your server over SSH. Passwords go in, never come back out.
   server: () => ipcRenderer.invoke('shelf:server'),
   serverFileZilla: () => ipcRenderer.invoke('shelf:serverFileZilla'),
