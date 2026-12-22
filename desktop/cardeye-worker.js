@@ -15,6 +15,7 @@ const { patience, SLOW } = require('./cardeye-patience.js');
 
 const W = 512, H = 384, BYTES = W * H * 3, BATCH = 8;
 const SHORT = 1; // seconds
+const AGAIN = Number(process.env.SHELF_READER_AGAIN) || 10000; // ms before a graphics card that fell behind is tried again (then twice that, and so on)
 const READY = 12000; // ms a graphics card may take to get ready (two to four on a good one)
 // Started by Shelf (Electron's utilityProcess) or by a test (Node's fork).
 const port = process.parentPort;
@@ -27,14 +28,16 @@ function net(file, shapes, ep) {
   return new Promise((resolve, reject) => {
     const w = new Worker(path.join(__dirname, 'cardeye-net.js'), { workerData: { ort: setup.ort, file, shapes, ep } });
     const waiting = new Map();
-    let next = 1;
+    let next = 1, closing = false;
+    const close = () => { closing = true; if (!waiting.size) w.postMessage({ close: true }); }; // (once it has answered what it was asked)
     const run = (job) => new Promise((ok, no) => { const id = next++; waiting.set(id, { resolve: ok, reject: no }); w.postMessage(Object.assign({ id }, job)); });
     const fail = (why) => { reject(new Error(why)); for (const p of waiting.values()) p.reject(new Error(why)); waiting.clear(); };
     w.on('error', (e) => fail(e.message));
     w.on('message', (m) => {
       if (m.dead) return fail(m.dead);
-      if (m.ready) return resolve({ run, took: m.took, close: () => w.postMessage({ close: true }) });
+      if (m.ready) return resolve({ run, took: m.took, close });
       const p = waiting.get(m.id); waiting.delete(m.id);
+      if (closing && !waiting.size) w.postMessage({ close: true });
       return m.error ? p.reject(new Error(m.error)) : p.resolve(m);
     });
   });
@@ -62,34 +65,50 @@ async function make(ep) {
   };
 }
 
+// The networks on the graphics card, or an error saying why not: not ready in time, or no quicker than `limit` (ms). If it's
+// ready after all, it's let go.
+async function card(limit) {
+  let late = false, timer = null;
+  const made = make('dml');
+  made.then((n) => { if (late) n.close(); }, () => {});
+  try {
+    const n = await Promise.race([made, new Promise((_, no) => { timer = setTimeout(() => no(new Error('the graphics card took too long to get ready')), READY); })]);
+    if (n.took > limit) { n.close(); throw new Error('the graphics card is too slow (' + n.took + ' ms)'); }
+    return n;
+  } catch (e) { late = true; throw e; } finally { clearTimeout(timer); }
+}
+
 async function open() {
   let why = null;
-  if (!setup.cpu) {
-    // (Given up on when it isn't ready in time, or no quicker than the processor. If it's ready after all, it's let go.)
-    let late = false, timer = null;
-    const card = make('dml');
-    card.then((n) => { if (late) n.close(); }, () => {});
-    try {
-      const n = await Promise.race([card, new Promise((_, no) => { timer = setTimeout(() => no(new Error('the graphics card took too long to get ready')), READY); })]);
-      if (n.took > SLOW) { n.close(); throw new Error('the graphics card is too slow (' + n.took + ' ms)'); }
-      nets = n;
-    } catch (e) { late = true; why = String(e && e.message || e); }
-    clearTimeout(timer);
-  }
+  if (!setup.cpu) { try { nets = await card(SLOW); } catch (e) { why = String(e && e.message || e); } }
   if (!nets) nets = await make('cpu');
   post({ kind: 'ready', gpu: nets.gpu, why });
 }
 
-// Asked of the graphics card; if it fails or falls behind, this and everything after goes to the processor. (Until the reader
-// is next started: by then the card may have room again.)
-let changing = null;
+// Asked of the graphics card; if it fails or falls behind, this and everything after goes to the processor, and the card is
+// tried again after a while: often it was only busy for a moment.
+let changing = null, again = AGAIN;
+function change(n, why) {
+  if (!changing) {
+    changing = make('cpu').then((c) => {
+      nets = c; changing = null; n.close();
+      post({ kind: 'gpu', gpu: false, why: String(why && why.message || why) });
+      back();
+    });
+  }
+  return changing;
+}
+function back() {
+  const wait = again;
+  again = Math.min(again * 2, AGAIN * 16);
+  setTimeout(() => card(SLOW / 2).then((n) => { const c = nets; nets = n; c.close(); post({ kind: 'gpu', gpu: true }); }, back), wait).unref();
+}
 async function ask(what, job) {
   const n = nets;
   if (!n.gpu) return n[what](job);
   try { return await Promise.race([n[what](job), n.lost]); } catch (e) {
-    if (!changing) changing = make('cpu').then((c) => { nets = c; n.close(); post({ kind: 'gpu', gpu: false, why: String(e && e.message || e) }); });
-    await changing;
-    return nets[what](job);
+    if (nets === n) await change(n, e);
+    return nets === n || !nets.gpu ? nets[what](job) : ask(what, job);
   }
 }
 
