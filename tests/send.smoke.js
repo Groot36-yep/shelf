@@ -18,6 +18,8 @@ const ROOT = path.join(__dirname, '..');
 const H = { 'access-control-allow-origin': '*', 'content-type': 'application/json' };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const shot = (page, name) => (process.env.SHOTS ? page.screenshot({ path: path.join(process.env.SHOTS, name + '.png') }) : null);
+// A real, playable video: Shelf checks videos before they go.
+const clip = (f, secs) => require('child_process').execFileSync(require('ffmpeg-static'), ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=24:d=' + secs, '-f', 'lavfi', '-i', 'sine=d=' + secs, '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '48', '-b:v', '3M', '-c:a', 'aac', f]);
 const sha = (f) => crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex');
 async function until(fn, ms, what) {
   const end = Date.now() + (ms || 15000);
@@ -31,8 +33,8 @@ async function until(fn, ms, what) {
   let app;
   try {
     const dl = path.join(tmp, 'Downloads', 'The Office'); fs.mkdirSync(dl, { recursive: true });
-    fs.writeFileSync(path.join(dl, 'The.Office.S01E01.720p.mkv'), crypto.randomBytes(6 << 20));
-    fs.writeFileSync(path.join(dl, 'The.Office.S01E02.720p.mkv'), crypto.randomBytes(3 << 20));
+    clip(path.join(dl, 'The.Office.S01E01.720p.mkv'), 16);
+    clip(path.join(dl, 'The.Office.S01E02.720p.mkv'), 12);
     const library = path.join(tmp, 'Plex Library'); fs.mkdirSync(library);
     // FileZilla's saved server, as FileZilla writes it.
     const fz = path.join(tmp, 'FileZilla'); fs.mkdirSync(fz);
@@ -154,7 +156,8 @@ async function until(fn, ms, what) {
     await shot(win, 'send-4-all-there');
     await win.keyboard.press('Escape');
 
-    // 5. A different file with the same name on the server: you choose.
+    // 5. A different file with the same name on the server: you choose. (This one is random bytes, not a video: it's
+    // held back, the copy on the server stays as it was, and it goes only when you say Send Anyway.)
     const upLocal = path.join(library, 'Movies', 'Up (2009)'); fs.mkdirSync(upLocal, { recursive: true });
     fs.writeFileSync(path.join(upLocal, 'Up (2009).mkv'), crypto.randomBytes(2 << 20));
     const upRemote = path.join(srv.media, 'Movies', 'Up (2009)'); fs.mkdirSync(upRemote, { recursive: true });
@@ -168,6 +171,13 @@ async function until(fn, ms, what) {
     await until(async () => (await win.textContent('#sdGo')) === 'Send 1 File', 8000, 'replace');
     await shot(win, 'send-5-clash');
     await win.click('#sdGo');
+    await until(async () => (await win.textContent('#sendTitle')) === 'Not sent', 20000, 'the broken video to be held back');
+    assert.match(await win.textContent('#sendDetail'), /1 looks broken, not sent/);
+    assert.strictEqual(fs.readFileSync(path.join(upRemote, 'Up (2009).mkv'), 'utf8'), 'an older copy');
+    await win.click('#sendHeld');
+    assert.match(await win.textContent('#hcTitle'), /1 video wasn’t sent/);
+    await shot(win, 'send-5-held');
+    await win.click('#hcSendAnyway');
     await until(async () => (await win.textContent('#sendTitle')) === 'Sent to Plex' && /1 sent/.test(await win.textContent('#sendDetail')), 20000, 'replacing');
     assert.strictEqual(sha(path.join(upRemote, 'Up (2009).mkv')), sha(path.join(upLocal, 'Up (2009).mkv')));
 
