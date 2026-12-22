@@ -145,7 +145,8 @@ async function until(fn, ms, what) {
     assert.deepStrictEqual(remoteNames.map((n) => n.replace(/ \{.*\}/, '')), ['The Office - S01E01 - Pilot.mkv', 'The Office - S01E02 - Diversity Day.mkv']);
     const localSeason = path.join(library, 'TV Shows', fs.readdirSync(path.join(library, 'TV Shows'))[0], 'Season 01');
     for (const n of remoteNames) assert.strictEqual(sha(path.join(season, n)), sha(path.join(localSeason, n)), n + ' arrived identical');
-    assert.strictEqual(await win.evaluate(() => [...document.querySelectorAll('.known.done')].filter((n) => n.textContent === 'On Plex').length), 2, 'rows say On Plex');
+    // (The list is redrawn a moment after the tray: at most about 8 times a second.)
+    await until(() => win.evaluate(() => [...document.querySelectorAll('.known.done')].filter((n) => n.textContent === 'On Plex').length === 2), 5000, 'both rows to say On Plex');
     assert.strictEqual(await win.evaluate(() => document.getElementById('sendCount').hidden), true, 'nothing left to send');
 
     // 4. Everything in the library: all there already.
@@ -206,7 +207,8 @@ async function until(fn, ms, what) {
 
     // 7. Forget: the key comes off the server too.
     await win.click('#serverStatus');
-    await until(async () => (await step()) === 'ready', 5000);
+    await sleep(500); // (it asks the app about the server first, then shows this step)
+    await until(async () => (await step()) === 'ready', 5000, 'the server window');
     await win.click('#svForget');
     assert.strictEqual(await step(), 'forget');
     await shot(win, 'sv-8-forget');
