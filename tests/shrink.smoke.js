@@ -62,7 +62,7 @@ const FLAC = ALBUM + '/04 - Mamma Mia.flac', OGG = ALBUM + '/04 - Mamma Mia.ogg'
 
   // 1. The menu offers it; the sheet lists the album's lossless song with the space it saves.
   await win.waitForSelector('#shrinkBtn:not([hidden])', { state: 'attached', timeout: 5000 });
-  await win.click('#menuBtn'); await win.click('#shrinkBtn');
+  await win.click('#toolsBtn'); await win.click('#shrinkBtn');
   await win.waitForSelector('#shrinkSheet[open]', { timeout: 20000 });
   const rows = await win.$$eval('#shList .dp-file', (r) => r.map((x) => x.textContent));
   assert.deepStrictEqual(rows.length, 1, rows.join(' | '));
@@ -83,7 +83,7 @@ const FLAC = ALBUM + '/04 - Mamma Mia.flac', OGG = ALBUM + '/04 - Mamma Mia.ogg'
   console.log('  ✓ made smaller (' + Math.round(flacSize / 1024) + ' KB → ' + Math.round(oggSize / 1024) + ' KB), sent back and checked; the FLAC set aside; Plex rescans');
 
   // 3. Free Up Space lists the original as a song made smaller.
-  await win.click('#menuBtn'); await win.click('#spaceBtn');
+  await win.click('#toolsBtn'); await win.click('#spaceBtn');
   await win.waitForSelector('#spaceSheet[open]', { timeout: 20000 });
   assert.match(await win.textContent('#spList'), /Originals of songs made smaller.*Mamma Mia\.flac/s);
   await win.click('#spaceSheet button[value="cancel"]'); await sleep(300);

@@ -9,21 +9,7 @@
   var native = window.shelfNative || {};
   if (!native.vcEstimate || !document.getElementById('vcSheet')) return;
 
-  function $(id) { return document.getElementById(id); }
-  function el(tag, attrs, kids) {
-    var n = document.createElement(tag);
-    Object.keys(attrs || {}).forEach(function (k) {
-      var v = attrs[k];
-      if (v == null || v === false) return;
-      if (k === 'text') n.textContent = v; else if (k.slice(0, 2) === 'on') n.addEventListener(k.slice(2), v); else n.setAttribute(k, v === true ? '' : v);
-    });
-    (kids || []).forEach(function (c) { if (c) n.appendChild(typeof c === 'string' ? document.createTextNode(c) : c); });
-    return n;
-  }
-  function shelf() { return window.Shelf || null; }
-  function plain(e) {
-    return String((e && e.message) || e || '').replace(/^Error invoking remote method '[^']*':\s*/, '').replace(/^\w*Error:\s*/, '').replace(/^\[[A-Z_]+\]\s*/, '') || 'Something went wrong.';
-  }
+  var U = window.ShelfUtil, $ = U.$, el = U.el, shelf = U.shelf, plain = U.plain, base = U.base;
   function code(e) { var m = /\[([A-Z_]+)\]/.exec(String((e && e.message) || e || '')); return m ? m[1] : ''; }
   function mb(b) { b = Number(b) || 0; return b >= 1e9 ? (b / 1e9).toFixed(b >= 1e10 ? 1 : 2) + ' GB' : b >= 1e7 ? Math.round(b / 1e6) + ' MB' : (b / 1e6).toFixed(1) + ' MB'; }
   function dur(s) {
@@ -32,7 +18,6 @@
     var h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
     return h ? h + ' h ' + (m ? m + ' min' : '') : m + ' min' + (r && m < 10 ? ' ' + r + ' s' : '');
   }
-  function base(p) { return String(p || '').split(/[\\/]/).pop(); }
   var CODEC = { h264: 'H.264', hevc: 'HEVC', av1: 'AV1', mpeg4: 'MPEG-4 (Xvid/DivX)', mpeg2video: 'MPEG-2', vc1: 'VC-1', vp9: 'VP9', msmpeg4v3: 'DivX 3', wmv3: 'WMV' };
   var LEVELS = [
     { key: 'same', name: 'Looks the same' },

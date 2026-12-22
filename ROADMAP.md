@@ -8,6 +8,24 @@ Where things stand, and what's left to do. Newest first.
   Calibrated on real videos (finds a corner logo and a centred "SAMPLE", none on 8 clean episodes; upscaled 1080p
   SpongeBob flagged), but made-up test pictures still fool it (big crisp cells read as blocks and overlays). To do:
   make those checks hold up on any picture, then the window test.
+- **Accuracy on shows nobody tuned for**: Phineas and Ferb seasons 2–4 are kept aside for this (65 of 67 right, but their
+  file names were already good). Don't tune against them. Still to do: a few more shows, with file names that don't help.
+
+## Done (2.18.0)
+- **Check Video Health…** (Tools menu): finds videos that are cut off, scrambled, half empty, or can't be played, on your
+  Plex server (everything already there, over SSH, reading only a few moments of each) or in a folder on this PC.
+  "Every Second" plays them completely. Damaged ones on the server can be set aside.
+- **Videos are checked before they go to your Plex server** (Send to Plex and Server Files). A broken one is held back
+  and Shelf says why; you can still send it.
+- **A crash or power cut can't leave a broken video that looks finished.** Copies get their real name only after they're
+  read back and compared. If Shelf stops halfway through a rename, the next start picks up what was done, so Undo works.
+- **Shelf checks there's room** before renaming to another drive, copying, splitting, converting or downloading.
+- **A new Tools menu** holds the tools for your videos and your server; ⚙ keeps settings, help and updates.
+- **Easier to read**: darker small text in both looks, light and dark; nothing under 11 px; small links are easier to hit.
+  A file that needs you keeps its name in the list, with the reason under it.
+- **For whoever works on Shelf**: the biggest files are split up (app.js, main.js, scan.js, parser.js). GitHub tests every
+  pull request (Windows, real windows, a real SSH server), with a linter and a type checker. Skipped tests say so, and
+  problems Shelf works around are noted in startup.log (never file names).
 
 ## Done (2.17.0)
 - **Read Title Cards is right more often, and about a fifth quicker.** On 181 test videos (SpongeBob, Dora,

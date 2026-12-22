@@ -12,7 +12,7 @@ const crypto = require('crypto');
 const { _electron: electron } = require(process.env.PLAYWRIGHT || 'playwright');
 const sshd = require('./sshd');
 
-if (!sshd.available()) { console.log('send smoke test skipped (needs Linux, root and sshd)'); process.exit(0); }
+if (!sshd.available()) { console.log('send smoke test skipped (needs Linux, root and sshd)'); process.exit(77); }
 
 const ROOT = path.join(__dirname, '..');
 const H = { 'access-control-allow-origin': '*', 'content-type': 'application/json' };
@@ -213,7 +213,7 @@ async function until(fn, ms, what) {
       if (w) {
         console.log('state:', JSON.stringify(await w.evaluate(() => ({ step: document.getElementById('svBox').dataset.step, error: document.getElementById('svError').textContent, warn: document.getElementById('sdWarn').textContent, tray: document.getElementById('sendTitle').textContent + ' / ' + document.getElementById('sendDetail').textContent }))));
         if (process.env.SHOTS) await w.screenshot({ path: path.join(process.env.SHOTS, 'failed.png') });
-        try { console.log(fs.readFileSync(path.join(profile, 'startup.log'), 'utf8').split('\n').filter((l) => /Send to Plex|ERROR|Key setup|Plex scan/.test(l)).join('\n')); } catch (x) {}
+        try { console.log(fs.readFileSync(path.join(profile, 'startup.log'), 'utf8').split('\n').filter((l) => /Send to Plex|ERROR|Key setup|Plex scan/.test(l)).join('\n')); } catch (x) { /* no log to show */ }
       }
     } catch (x) { /* best effort */ }
     throw e;

@@ -52,7 +52,7 @@ const videoLen = (f) => { const m = [...spawnSync(FF, ['-i', f, '-map', '0:v:0',
   await win.waitForLoadState();
 
   // ⚙ → Fix Episodes Cut Too Early…: the pair, with how much of Alpha plays in Bravo.
-  await win.click('#menuBtn');
+  await win.click('#toolsBtn');
   await win.click('#recutBtn');
   await win.waitForSelector('#recutSheet[open]', { timeout: 240000 });
   const lead = await win.textContent('#rcLead');
@@ -83,7 +83,7 @@ const videoLen = (f) => { const m = [...spawnSync(FF, ['-i', f, '-map', '0:v:0',
   // Again: nothing left to fix.
   await win.click('#recutSheet button[value=cancel]').catch(() => {});
   await sleep(300);
-  await win.click('#menuBtn');
+  await win.click('#toolsBtn');
   await win.click('#recutBtn');
   await win.waitForSelector('#recutSheet[open]', { timeout: 240000 });
   assert.match(await win.textContent('#rcLead'), /^The episode Shelf split starts on its title card\. Nothing to fix\.$/);

@@ -125,7 +125,7 @@ async function walk(s, root, onFile, stats, progress, stopped, want) {
             if (!want(e.name)) continue;
             if (stats.files >= MAX_FILES) { stats.truncated = true; break; }
             stats.files++;
-            found.push({ path: full, size: e.size });
+            found.push({ path: full, size: e.size, mtime: e.mtime });
           }
         }, () => { stats.unreadable++; }).catch(() => { stats.unreadable++; }).then(() => {
           // (Always reached, even if a folder's listing was odd: otherwise the walk would wait forever.)
@@ -554,7 +554,26 @@ function setup(ctx, api) {
   return {
     forget: () => { listed.clear(); fs.rmSync(journalFile(), { force: true }); },
     // Only files Check Library listed may be looked inside (Read Title Cards).
-    isListed: (p) => typeof p === 'string' && listed.has(p)
+    isListed: (p) => typeof p === 'string' && listed.has(p),
+    /** Every video in your Plex libraries (for Check Video Health): { files: [{ path, size, mtime }], unreadable }. */
+    listVideos: async (progress, stopped) => {
+      const c = cfg();
+      if (!c || !c.fingerprint) throw S.problem('NO_SERVER', 'Set up your Plex server first.');
+      const libs = libraries().filter((l) => l.kind !== 'music');
+      if (!libs.length) throw S.problem('FOLDER', 'Connect Plex (or pick your Movies and TV Shows folders) first.');
+      const stats = { files: 0, unreadable: 0, truncated: false }, files = [], seen = new Set();
+      await withSession(async (s) => {
+        for (const lib of libs) for (const root of lib.folders.map((f) => S.cleanRoot(f)).filter(Boolean)) {
+          if (stopped()) return;
+          await walk(s, root, (f) => {
+            if (seen.has(f.path)) return; // (one folder in two libraries)
+            seen.add(f.path); files.push(f);
+            listed.set(f.path, { root, kind: lib.kind, lib: lib.key });
+          }, stats, () => progress(stats.files), stopped, (name) => VIDEO_EXT.includes(posix.extname(name).slice(1).toLowerCase()));
+        }
+      });
+      return { files, unreadable: stats.unreadable };
+    }
   };
 }
 

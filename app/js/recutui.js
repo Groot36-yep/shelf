@@ -8,20 +8,7 @@
   var native = window.shelfNative || {};
   if (!native.recutScan || !document.getElementById('recutSheet')) return;
 
-  function $(id) { return document.getElementById(id); }
-  function el(tag, attrs, kids) {
-    var n = document.createElement(tag);
-    Object.keys(attrs || {}).forEach(function (k) {
-      var v = attrs[k];
-      if (v == null || v === false) return;
-      if (k === 'text') n.textContent = v; else if (k.slice(0, 2) === 'on') n.addEventListener(k.slice(2), v); else n.setAttribute(k, v === true ? '' : v);
-    });
-    (kids || []).forEach(function (c) { if (c) n.appendChild(typeof c === 'string' ? document.createTextNode(c) : c); });
-    return n;
-  }
-  function shelf() { return window.Shelf || null; }
-  function toast(t) { if (shelf() && shelf().toast) shelf().toast(t); }
-  function plain(e) { return String((e && e.message) || e || '').replace(/^Error invoking remote method '[^']*':\s*/, '').replace(/^\w*Error:\s*/, '').replace(/^\[[A-Z_]+\]\s*/, '') || 'Something went wrong.'; }
+  var U = window.ShelfUtil, $ = U.$, el = U.el, shelf = U.shelf, toast = U.toast, plain = U.plain;
   function bare(name) { return String(name || '').replace(/\.[^.]+$/, '').replace(/^.* - (S\d+E\d+)/, '$1'); }
   function secs(s) { return (s >= 10 ? Math.round(s) : Math.round(s * 10) / 10) + ' s'; }
 

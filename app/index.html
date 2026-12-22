@@ -15,6 +15,7 @@
 <link rel="stylesheet" href="css/theme-70s.css">
 <link rel="stylesheet" href="css/motion.css">
 <link rel="stylesheet" href="css/transfer.css">
+<link rel="stylesheet" href="css/health.css">
 <script src="js/theme-boot.js"></script>
 </head>
 <body>
@@ -43,6 +44,9 @@
     <button class="tool add" type="button" id="addBtn" title="Add files (Ctrl+O)" hidden>
       <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span class="lbl">Add</span>
     </button>
+    <button class="tool" type="button" id="toolsBtn" title="Tools for your videos and your Plex server" aria-label="Tools" aria-haspopup="menu" aria-expanded="false" aria-controls="toolsMenu">
+      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M14.5 6.5a4 4 0 0 1 5.2-1.4l-2.6 2.6 1.2 1.9 1.9.3 1.4-1.4a4 4 0 0 1-5.6 4.4L8.6 20.3a2 2 0 0 1-2.9-2.9l7.5-7.4a4 4 0 0 1 1.3-3.5z"/></svg><span class="lbl">Tools</span>
+    </button>
     <button class="tool server" type="button" id="serverStatus" title="Your Plex server: where Send to Plex puts your files">
       <span class="dot dot-off"></span><span class="lbl" id="serverName">Plex server</span><span class="src-note" id="serverNote">Set Up</span>
     </button>
@@ -51,16 +55,26 @@
     </button>
   </header>
 
+  <div class="menu" id="toolsMenu" role="menu" aria-label="Tools" hidden>
+    <div class="menu-group" role="group" aria-labelledby="tmVideos">
+      <span class="menu-title" id="tmVideos">Your videos</span>
+      <button type="button" role="menuitem" id="healthBtn" hidden title="Find videos that are cut off, damaged or won’t play, on this PC and on your Plex server"><span>Check Video Health…</span></button>
+      <button type="button" role="menuitem" id="convertBtn" hidden title="Make videos smaller, or into another format or size, on your graphics card. See how much smaller and how they’ll look first."><span>Convert Videos…</span></button>
+      <button type="button" role="menuitem" id="missingBtn" title="See which episodes of a show you don’t have yet, in this list and on your Plex server"><span>Missing Episodes…</span></button>
+      <button type="button" role="menuitem" id="recutBtn" hidden title="Find episodes Shelf split where the end of one played at the start of the next, and put them right, here and on your Plex server"><span>Fix Episodes Cut Too Early…</span></button>
+    </div>
+    <div class="menu-group" role="group" aria-labelledby="tmServer">
+      <span class="menu-title" id="tmServer">Your Plex server</span>
+      <button type="button" role="menuitem" id="fixLibBtn" hidden title="Find files on your Plex server that need renaming, and fix them there"><span>Fix My Plex Library…</span></button>
+      <button type="button" role="menuitem" id="filesBtn" hidden title="Browse your Plex server and this PC side by side, and copy files and folders either way"><span>Server Files…</span></button>
+      <button type="button" role="menuitem" id="dupesBtn" hidden title="Find episodes that are in more than one file on your Plex server (one file and separate files, or two copies), and keep one of each"><span>Find Duplicate Episodes…</span></button>
+      <button type="button" role="menuitem" id="shrinkBtn" hidden title="Find FLAC and other lossless songs in your Plex music folder and make them about a sixth of the size (Ogg Vorbis), sounding the same"><span>Make Music Smaller…</span></button>
+      <button type="button" role="menuitem" id="spaceBtn" hidden title="Delete the files Shelf set aside on your Plex server (originals of split videos, duplicate episodes) to get the space back"><span>Free Up Space on Server…</span></button>
+    </div>
+  </div>
+
   <div class="menu" id="mainMenu" role="menu" aria-label="Settings and more" hidden>
     <button type="button" role="menuitem" data-open="settings"><span>Settings</span><kbd>Ctrl+,</kbd></button>
-    <button type="button" role="menuitem" id="fixLibBtn" hidden title="Find files on your Plex server that need renaming, and fix them there"><span>Fix My Plex Library…</span></button>
-    <button type="button" role="menuitem" id="filesBtn" hidden title="Browse your Plex server and this PC side by side, and copy files and folders either way"><span>Server Files…</span></button>
-    <button type="button" role="menuitem" id="spaceBtn" hidden title="Delete the files Shelf set aside on your Plex server (originals of split videos, duplicate episodes) to get the space back"><span>Free Up Space on Server…</span></button>
-    <button type="button" role="menuitem" id="shrinkBtn" hidden title="Find FLAC and other lossless songs in your Plex music folder and make them about a sixth of the size (Ogg Vorbis), sounding the same"><span>Make Music Smaller…</span></button>
-    <button type="button" role="menuitem" id="dupesBtn" hidden title="Find episodes that are in more than one file on your Plex server (one file and separate files, or two copies), and keep one of each"><span>Find Duplicate Episodes…</span></button>
-    <button type="button" role="menuitem" id="missingBtn" title="See which episodes of a show you don’t have yet, in this list and on your Plex server"><span>Missing Episodes…</span></button>
-    <button type="button" role="menuitem" id="convertBtn" hidden title="Make videos smaller, or into another format or size, on your graphics card. See how much smaller and how they’ll look first."><span>Convert Videos…</span></button>
-    <button type="button" role="menuitem" id="recutBtn" hidden title="Find episodes Shelf split where the end of one played at the start of the next, and put them right, here and on your Plex server"><span>Fix Episodes Cut Too Early…</span></button>
     <button type="button" role="menuitem" id="updatesNav" title="Check for a newer version of Shelf (only when you click)"><span>Check for Updates</span><span class="update-dot" id="updateDot" hidden></span></button>
     <span class="menu-sep" role="separator"></span>
     <button type="button" role="menuitem" data-open="privacy"><span>Privacy</span></button>
@@ -124,6 +138,7 @@
         <div class="send-track"><i id="sendFill"></i></div>
         <div class="send-line small"><span id="sendDetail"></span><span id="sendRate" class="send-rate"></span></div>
       </div>
+      <button class="pill small-pill" type="button" id="sendHeld" hidden>See Why…</button>
       <button class="pill small-pill" type="button" id="sendStop">Stop</button>
       <button class="pill small-pill" type="button" id="sendClose" hidden>Close</button>
     </div>
@@ -783,7 +798,7 @@
     </div>
     <div class="group credits">
       <div class="credit">
-        <a href="https://www.themoviedb.org" target="_blank" rel="noopener noreferrer">
+        <a href="https://www.themoviedb.org" target="_blank" rel="noopener noreferrer" aria-label="The Movie Database (TMDB)">
           <img src="assets/tmdb-logo.svg" alt="The Movie Database (TMDB)" width="120" height="16">
         </a>
         <p>This product uses the TMDB API but is not endorsed or certified by TMDB.</p>
@@ -892,6 +907,7 @@
         <label class="row"><span>Send after renaming<br><small class="muted">Rename Now also sends the files to Plex</small></span><input type="checkbox" class="switch" id="optAutoSend"></label>
         <label class="row"><span>Tell Plex about new files<br><small class="muted" id="optScanHelp">Plex adds them right away instead of at its next scan</small></span><input type="checkbox" class="switch" id="optScan"></label>
         <label class="row"><span>Double-check every file<br><small class="muted">Compares a fingerprint (SHA-256) of each file on both ends</small></span><input type="checkbox" class="switch" id="optVerify"></label>
+        <label class="row"><span>Check each video before it’s sent<br><small class="muted">Broken or cut-off videos stay on this PC, and Shelf tells you why</small></span><input type="checkbox" class="switch" id="optCheck"></label>
         <label class="row"><span>Free up space on this PC<br><small class="muted">Moves each file to the Recycle Bin once it’s safely on the server and checked</small></span><input type="checkbox" class="switch" id="optTidy"></label>
       </div>
       <div class="sv-links">
@@ -1123,6 +1139,65 @@
     <div class="sheet-actions">
       <button class="pill" type="submit" value="cancel">Close</button>
       <button class="pill pill-primary" type="button" id="rcGo">Fix</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Check Video Health: what to check, how it's going, and what's wrong with the ones that aren't fine. -->
+<dialog class="sheet health" id="healthSheet" aria-labelledby="hcTitle">
+  <form method="dialog">
+    <div class="sheet-head">
+      <span class="sv-art" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 12h4l2.5-6 4.5 12 2.5-6H21"/></svg></span>
+      <div>
+        <h2 id="hcTitle">Check video health</h2>
+        <p id="hcLead" role="status"></p>
+      </div>
+    </div>
+    <div id="hcSetup">
+      <div class="hc-part">
+        <h3 id="hcWhereK">Which videos</h3>
+        <div class="segmented small" role="group" aria-labelledby="hcWhereK" id="hcWhere">
+          <button type="button" data-where="server" aria-pressed="true">On My Plex Server</button>
+          <button type="button" data-where="picked" aria-pressed="false">On This PC</button>
+          <button type="button" data-where="list" aria-pressed="false">In My List</button>
+        </div>
+        <div class="hc-pick" id="hcPick">
+          <button class="pill small-pill" type="button" id="hcFolder">Choose a Folder…</button>
+          <button class="pill small-pill" type="button" id="hcFiles">Choose Videos…</button>
+          <span class="muted" id="hcPicked"></span>
+        </div>
+        <p class="row-help flush" id="hcWhereHelp"></p>
+      </div>
+      <div class="hc-part">
+        <h3 id="hcHowK">How closely</h3>
+        <div class="segmented small" role="group" aria-labelledby="hcHowK" id="hcHow">
+          <button type="button" data-how="quick" aria-pressed="true">Quick</button>
+          <button type="button" data-how="full" aria-pressed="false">Every Second</button>
+        </div>
+        <p class="row-help flush" id="hcHowHelp"></p>
+      </div>
+      <div class="group hc-fresh">
+        <label class="row"><span>Check everything again<br><small class="muted">Otherwise videos that haven’t changed since an earlier check aren’t read again</small></span><input type="checkbox" class="switch" id="hcFresh"></label>
+      </div>
+    </div>
+    <div id="hcRun" hidden>
+      <div class="hc-line"><span id="hcNow"></span><span id="hcEta"></span></div>
+      <div class="hc-track"><i id="hcFill"></i></div>
+      <div class="hc-line small"><span id="hcFile"></span></div>
+    </div>
+    <div id="hcResults" hidden>
+      <div class="group hc-list" id="hcList" hidden></div>
+      <p class="row-help flush" id="hcAsideHelp" hidden>Turn on the ones to set aside. They stay on the server under another name that Plex ignores, and Undo Rename puts them back.</p>
+    </div>
+    <div class="sheet-actions">
+      <button class="pill" type="button" id="hcCopy" hidden>Copy List</button>
+      <button class="pill" type="button" id="hcAgain" hidden>Check More…</button>
+      <span class="foot-flex"></span>
+      <button class="pill" type="submit" value="cancel" id="hcClose">Cancel</button>
+      <button class="pill" type="button" id="hcStop" hidden>Stop</button>
+      <button class="pill" type="button" id="hcSendAnyway" hidden>Send Anyway</button>
+      <button class="pill pill-primary" type="button" id="hcAside" hidden>Set Aside</button>
+      <button class="pill pill-primary" type="button" id="hcGo">Check</button>
     </div>
   </form>
 </dialog>
@@ -1380,6 +1455,8 @@
 
 <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
+<script src="js/util.js"></script>
+<script src="js/cardmatch.js"></script>
 <script src="js/parser.js"></script>
 <script src="js/music.js"></script>
 <script src="js/musicui.js"></script>
@@ -1387,7 +1464,17 @@
 <script src="js/sources.js"></script>
 <script src="js/missing.js"></script>
 <script src="js/editor.js"></script>
+<script src="js/updatesui.js"></script>
+<script src="js/readerui.js"></script>
+<script src="js/settingsui.js"></script>
+<script src="js/reviewui.js"></script>
+<script src="js/undoui.js"></script>
+<script src="js/needsui.js"></script>
+<script src="js/renameui.js"></script>
+<script src="js/episodeui.js"></script>
+<script src="js/fixui.js"></script>
 <script src="js/app.js"></script>
+<script src="js/healthui.js"></script>
 <script src="js/send.js"></script>
 <script src="js/missingui.js"></script>
 <script src="js/convertui.js"></script>

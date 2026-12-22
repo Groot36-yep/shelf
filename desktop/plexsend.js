@@ -15,7 +15,6 @@ const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
 const os = require('os');
-const crypto = require('crypto');
 const S = require('./server');
 const { XferPool, STRIPE_MIN } = require('./xferpool');
 const { VIDEO_EXT, SUB_EXT, AUDIO_EXT, LYRICS_EXT } = require('../app/js/parser.js');
@@ -53,7 +52,7 @@ function setup(ctx) {
   }
   const cfg = () => readPrefs().server || null;
   function saveCfg(c) { const p = readPrefs(); if (c) p.server = c; else delete p.server; writePrefs(p); }
-  const OPTION_DEFAULTS = { autoSend: false, verify: true, scan: true, tidy: false };
+  const OPTION_DEFAULTS = { autoSend: false, verify: true, scan: true, tidy: false, check: true };
   const options = (c) => Object.assign({}, OPTION_DEFAULTS, (c && c.options) || {});
 
   /** What the window may know (no secrets). */
@@ -362,13 +361,13 @@ function setup(ctx) {
     let total = 0, done = 0, bytesTotal = 0, bytesDone = 0, results = [], rate = 0, lastAt = 0, lastBytes = 0, phase = '', message = '', code = '';
     const emit = (extra) => send(Object.assign(snapshot(), extra || {}));
     function snapshot() {
-      return { running, phase, message, code, total, done, bytesTotal, bytesDone, rate: Math.round(rate), file: cur ? path.basename(cur.local) : '', local: cur ? cur.local : '', sent: results.filter((r) => r.ok && !r.skipped).length, failed: results.filter((r) => r.error).length, skipped: results.filter((r) => r.skipped).length };
+      return { running, phase, message, code, total, done, bytesTotal, bytesDone, rate: Math.round(rate), file: cur ? path.basename(cur.local) : '', local: cur ? cur.local : '', sent: results.filter((r) => r.ok && !r.skipped).length, failed: results.filter((r) => r.error).length, held: results.filter((r) => r.held).length, skipped: results.filter((r) => r.skipped).length };
     }
     function add(list, how) {
       if (!running) { total = 0; done = 0; bytesTotal = 0; bytesDone = 0; results = []; rate = 0; message = ''; code = ''; }
       list.forEach((f) => {
         if (items.some((i) => i.local === f.local) || (cur && cur.local === f.local)) return;
-        items.push(Object.assign({ replace: !!(how && how.replace) }, f)); total++; bytesTotal += f.size;
+        items.push(Object.assign({ replace: !!(how && how.replace), unchecked: !!(how && how.unchecked) }, f)); total++; bytesTotal += f.size;
       });
       if (!running) run();
       return list.length;
@@ -388,8 +387,10 @@ function setup(ctx) {
       function record(r) {
         results.push(r); done++;
         if (r.error) log('Send to Plex: a file wasn’t sent (' + (r.code || 'OTHER') + ')'); // never names or paths
-        emit({ kind: 'file', result: { local: r.local, ok: !!r.ok, skipped: r.skipped || '', error: r.error || '', checked: r.checked || '', tidied: !!r.tidied } });
+        emit({ kind: 'file', result: { local: r.local, ok: !!r.ok, skipped: r.skipped || '', held: r.held || '', error: r.error || '', checked: r.checked || '', tidied: !!r.tidied } });
       }
+      // A video is checked before it goes (health.js): one that's broken stays here, and you're told why.
+      const holdBack = (f) => (opts.check && !f.unchecked && ctx.beforeSending ? ctx.beforeSending(f.local) : Promise.resolve(''));
       // The last step for a file (check it on the server, give it its real name) runs while the next
       // file is already being sent, one check at a time.
       let checking = Promise.resolve(), checks = 0;
@@ -440,6 +441,7 @@ function setup(ctx) {
                     const there = await s.stat(f.remote);
                     if (there && there.size === f.size) { r.ok = true; r.skipped = 'Already on your server'; bytesDone += f.size - fileBytes; break; }
                     if (there && !f.replace) { r.skipped = 'A different file with this name is already on your server'; bytesDone += f.size - fileBytes; break; }
+                    r.held = await holdBack(f); if (r.held) { bytesDone += f.size - fileBytes; break; }
                     const onB = (n) => { fileBytes += n; bytesDone += n; progress(); };
                     let res;
                     if (slot && slot.alive) {
@@ -479,6 +481,10 @@ function setup(ctx) {
                 const there = await s.stat(f.remote);
                 if (there && there.size === f.size) { r.ok = true; r.skipped = 'Already on your server'; bytesDone += f.size - fileBytes; break; }
                 if (there && !f.replace) { r.skipped = 'A different file with this name is already on your server'; bytesDone += f.size - fileBytes; break; }
+                phase = 'health'; emit({ kind: 'progress' });
+                r.held = await holdBack(f); if (r.held) { bytesDone += f.size - fileBytes; break; }
+                if (stopping) { r.error = 'Stopped'; break; }
+                if (items[0]) holdBack(items[0]); // the next one is checked while this one is sent
                 phase = 'send'; message = '';
                 const t = await pool.upload(s, f.local, f.remote, {
                   verify: opts.verify, replace: f.replace, stopped: () => stopping, later: true,
@@ -535,7 +541,7 @@ function setup(ctx) {
     const files = withRemote(await pick(Array.isArray(paths) ? paths : null)).filter((f) => f.remote);
     if (!files.length) return { queued: 0 };
     if (!cfg() || !cfg().fingerprint) throw S.problem('NO_SERVER', 'Set up your Plex server first.');
-    return { queued: queue.add(files, { replace: !!(how && how.replace) }) };
+    return { queued: queue.add(files, { replace: !!(how && how.replace), unchecked: !!(how && how.unchecked) }) };
   });
   handle('shelf:sendStop', async () => { queue.stop(); return true; });
 

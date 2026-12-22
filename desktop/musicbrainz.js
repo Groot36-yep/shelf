@@ -79,7 +79,7 @@ function create(o) {
       try {
         const rec = JSON.parse(await fsp.readFile(fileFor(key), 'utf8'));
         if (rec && now() - rec.at < days * DAY) return rec.v;
-      } catch (e) {}
+      } catch (e) { /* not kept yet: ask for it */ }
     }
     const v = await fn();
     if (o.cacheDir && v != null) {

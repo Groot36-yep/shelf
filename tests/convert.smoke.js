@@ -45,7 +45,7 @@ const SHOTS = process.env.SHOTS;
   await win.setViewportSize({ width: 1400, height: 900 }).catch(() => {});
 
   // ⚙ → Convert Videos… → Add Videos…
-  await win.click('#menuBtn');
+  await win.click('#toolsBtn');
   await win.click('#convertBtn');
   await win.waitForSelector('#vcSheet[open]');
   await win.click('#vcAdd');
@@ -109,7 +109,7 @@ const SHOTS = process.env.SHOTS;
   // is checked, and the new one takes its name.
   await win.click('#vcClose');
   await sleep(300);
-  await win.click('#menuBtn');
+  await win.click('#toolsBtn');
   await win.click('#convertBtn');
   await win.click('#vcAdd');
   await win.waitForSelector('.vc-level', { timeout: 240000 });

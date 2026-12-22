@@ -11,25 +11,10 @@
   var M = window.ShelfMissing;
   if (!M || !document.getElementById('missingSheet')) return;
 
-  function $(id) { return document.getElementById(id); }
-  function el(tag, attrs, kids) {
-    var n = document.createElement(tag);
-    Object.keys(attrs || {}).forEach(function (k) {
-      var v = attrs[k];
-      if (v == null || v === false) return;
-      if (k === 'text') n.textContent = v; else if (k.slice(0, 2) === 'on') n.addEventListener(k.slice(2), v); else n.setAttribute(k, v === true ? '' : v);
-    });
-    (kids || []).forEach(function (c) { if (c) n.appendChild(typeof c === 'string' ? document.createTextNode(c) : c); });
-    return n;
-  }
-  function shelf() { return window.Shelf || null; }
+  var U = window.ShelfUtil, $ = U.$, el = U.el, shelf = U.shelf, plain = U.plain;
   function tv() { return shelf() && shelf().tv; }
   function n(x) { return Number(x).toLocaleString(); }
   function plural(k, one, many) { return n(k) + ' ' + (k === 1 ? one : many); }
-  // Problems from the app arrive as "Error invoking remote method 'x': Error: [CODE] Plain words".
-  function plain(e) {
-    return String((e && e.message) || e || '').replace(/^Error invoking remote method '[^']*':\s*/, '').replace(/^\w*Error:\s*/, '').replace(/^\[[A-Z_]+\]\s*/, '') || 'Something went wrong.';
-  }
   // "Seasons 1–3, 5 and 7"
   function seasonsText(list) {
     var runs = [];

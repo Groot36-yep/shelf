@@ -62,6 +62,10 @@ Settings → TV.)
   pictures are written to disk, nothing is uploaded, and no data is downloaded for it.
 - **Split…** asks before opening a video, then plays it inside Shelf (only that one file, through a
   private one-time link that stops working when the window closes) and reads it to suggest a cut.
+- **Check Video Health** reads the videos you pick (or the ones on your own server) to see if they play through. By
+  default a few moments of each video; with **Every Second**, all of it. Nothing is uploaded. Which videos were fine is
+  kept in `%APPDATA%\Shelf\health.json`, so they aren't read again: a scrambled code for each file, never its name.
+  **Erase All Shelf Data** removes it.
 - What was read is kept only in memory until you close Shelf or clear the list.
 
 ## Send to Plex (your own server)

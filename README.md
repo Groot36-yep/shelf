@@ -166,7 +166,7 @@ kept, and **Undo** removes the pieces. A cut goes at the second episode's title 
 black, silent gap right before it), so nothing of one episode plays in the next. (In the rare video with no keyframe
 there, the two pieces are made again from exactly that frame, on the graphics card, at high quality.)
 
-**Fix Episodes Cut Too Early…** (⚙ menu): before 2.13 a split could cut at a pause before the card, and the end of
+**Fix Episodes Cut Too Early…** (Tools menu): before 2.13 a split could cut at a pause before the card, and the end of
 one episode played at the start of the next (up to 49 s). This checks every episode Shelf split, lists those that are
 off and by how much, and puts them right without re-encoding: here (the old files to the Recycle Bin) and on your
 Plex server (the new ones sent and checked before the old ones are set aside; Free Up Space deletes those later).
@@ -174,7 +174,7 @@ See [ROADMAP.md](ROADMAP.md) for what's next.
 
 ## Missing episodes: do you have every one?
 
-Click **Missing Episodes** on a show's heading in the list (or **Missing Episodes…** in the ⚙ menu) to see which
+Click **Missing Episodes** on a show's heading in the list (or **Missing Episodes…** in the Tools menu) to see which
 episodes of the show you don't have yet, season by season: "Season 2: missing S02E07 Mermaid Man and Barnacle Boy III,
 S02E20 Gary Takes a Bath". When nothing is missing it says so: **You have all 77 episodes**.
 
@@ -188,12 +188,28 @@ S02E20 Gary Takes a Bath". When nothing is missing it says so: **You have all 77
   aired yet aren't counted as missing.
 - **Said apart:** episodes you have that aren't on the list (often files numbered in another episode order), and
   files whose names don't say which episode they are.
-- From the ⚙ menu you can also pick a show that's only on your server. **Copy the List** copies the missing episodes
+- From the Tools menu you can also pick a show that's only on your server. **Copy the List** copies the missing episodes
   as text, one per line.
+
+## Check Video Health: is every video whole?
+
+**Check Video Health…** in the Tools menu finds videos that are broken: cut off before the end (a download or copy that
+stopped), empty or scrambled stretches, a picture or sound that can't be played, episodes far shorter than the rest of
+their season.
+
+- **On your Plex server**: every video already there, over SSH. Only a few moments of each are read, so a big library
+  doesn't have to be downloaded. Videos that were fine and haven't changed are skipped next time.
+- **On this PC**: any folder or files you pick, or the videos in your list.
+- **Quick** takes about two seconds a video; **Every Second** plays each one completely. Slow, but it finds even one
+  damaged spot.
+- **Before anything goes to your Plex server**, Send to Plex and Server Files check each video first (a switch in Send to
+  Plex, on by default). A broken one is held back, with the reason; you can still send it.
+- Damaged videos on the server can be **set aside** (Plex stops showing them; Free Up Space deletes them later). Checking
+  never changes a file.
 
 ## Convert videos: smaller, or another format or size
 
-**Convert Videos…** in the ⚙ menu makes videos smaller, or into H.264 / HEVC / AV1, `.mkv` / `.mp4`, or a smaller
+**Convert Videos…** in the Tools menu makes videos smaller, or into H.264 / HEVC / AV1, `.mkv` / `.mp4`, or a smaller
 picture (720p → 480p…). The video picked in the list is already in it; **Add Videos…** takes any video on this PC,
 in the list or not.
 
@@ -283,7 +299,7 @@ working while it sends.
 - **Free up space on this PC** (off by default): each file goes to the Recycle Bin, but only once
   it's on the server and its fingerprint matched.
 - **Send Everything in My Library…** sends anything in your library that isn't on the server yet.
-- **Server Files…** (in the ⚙ menu) works like FileZilla: your server on the left, this PC on the right.
+- **Server Files…** (in the Tools menu) works like FileZilla: your server on the left, this PC on the right.
   Pick files or whole folders and click **Copy to This PC** or **Copy to Server**, or drag them across
   (from File Explorer too). Pick several as in Windows: **Ctrl**+click, **Shift**+click for a run, **Ctrl+A**,
   or click and drag from an empty spot (or a file's size or date) to draw a box around them. The transfers list shows speed and time left; pause, resume, cancel, and
@@ -292,7 +308,7 @@ working while it sends.
   (Skip, Replace or Keep Both), and skips ones with the same size and date. New Folder, Rename and
   Delete work on the server (Delete asks first; it can't be undone). **Ctrl+Z** undoes renames and new folders,
   newest first (a new folder only while it's still empty).
-- **Fix My Plex Library…** (in the ⚙ menu) finds files already on your server that Plex couldn't match,
+- **Fix My Plex Library…** (in the Tools menu) finds files already on your server that Plex couldn't match,
   hasn't added, or that aren't named the Plex way. You pick which shows to fix, and can open a show to
   pick just some of its seasons. **Include files that already look right** lists every file, so you can
   redo episodes you fixed before. They're renamed right there on the server, and **Read Title Cards** and **Check
@@ -300,16 +316,16 @@ working while it sends.
   saved). A file holding episodes that aren't next to each other can be **split** there too: it's read
   over SSH once, cut on this PC (no re-encoding), and the pieces are sent back and checked. The original
   stays on the server as `….shelf-original` (Plex ignores it), and **Undo** puts it back.
-- **Find Duplicate Episodes…** (in the ⚙ menu) finds episodes that are in more than one file on your
+- **Find Duplicate Episodes…** (in the Tools menu) finds episodes that are in more than one file on your
   server, such as a half-hour kept as one file *and* as two separate files, or a file copied twice. Choose
   **Two-Part Files** or **One File per Episode** (or pick file by file); Shelf keeps one copy of each and
   sets the others aside (renamed to `….shelf-duplicate`, which Plex ignores; nothing is deleted), then
   Plex rescans. **Undo** puts them back.
-- **Make Music Smaller…** (in the ⚙ menu) finds the FLAC and other lossless songs in your server's music
+- **Make Music Smaller…** (in the Tools menu) finds the FLAC and other lossless songs in your server's music
   folder, by album, with the space it would save. Each is copied here, made smaller (Ogg Vorbis or Opus,
   with all its tags and cover), sent back next to the original and checked; the original is set aside
   (`….shelf-original`, which Plex ignores) and Plex rescans. **Undo** puts the originals back.
-- **Free Up Space on Server…** (in the ⚙ menu) lists those set-aside files (originals of split videos, of
+- **Free Up Space on Server…** (in the Tools menu) lists those set-aside files (originals of split videos, of
   songs made smaller, and duplicate episodes) with their sizes, and deletes the ones you pick, after you
   confirm. Deleted files can't be put back.
 - **Forget This Server…** deletes everything Shelf saved about it, and can take Shelf's key back off
@@ -333,18 +349,23 @@ to save files in the folders you pick. Shelf tells you if it isn't.
 ## Project layout
 
 ```
-app/              the window: index.html, styles, parsing (js/parser.js), lookups (js/sources.js), interface (js/app.js),
+app/              the window: index.html, styles, parsing (js/parser.js), lookups (js/sources.js), interface (js/app.js, and its parts: needsui, reviewui, episodeui, fixui, renameui, undoui, readerui, settingsui, updatesui),
+                  matching title cards and speech to episodes (js/cardmatch.js),
                   music matching (js/music.js) and its part of the window (js/musicui.js),
-                  missing episodes (js/missing.js, the counting; js/missingui.js, its sheet), Convert Videos (js/convertui.js)
-desktop/          main.js (window + security), preload.js (the small bridge), fileops.js (the only code that touches files),
-                  server.js + plexsend.js (Send to Plex over SSH), transfer.js (Server Files), showcheck.js (a show's files on the server, for Missing Episodes),
+                  missing episodes (js/missing.js, the counting; js/missingui.js, its sheet), Convert Videos (js/convertui.js),
+                  Check Video Health (js/healthui.js), and what they all share (js/util.js)
+desktop/          main.js (window + security; what each window asks for is in readcards.js, splitwindow.js, convertwindow.js,
+                  musicwindow.js and recutwindow.js), scan.js + scanpics.js (reading title cards), preload.js (the small bridge), fileops.js (the only code that touches files),
+                  server.js + plexsend.js (Send to Plex over SSH), transfer.js (Server Files), health.js + healthcheck.js (Check Video Health),
+                  safecopy.js + space.js + recover.js (checked copies, room on the drive, picking up after a crash), showcheck.js (a show's files on the server, for Missing Episodes),
                   tags.js (music tags), musicbrainz.js (album lookups), videoconvert.js (Convert Videos: measuring and making)
-tests/            npm test; app/tv/sources.smoke.js run the whole app end to end with mocked lookups
+tests/            npm test (*.test.js) and npm run test:window (*.smoke.js: the whole app end to end, with mocked lookups)
 index.html        the download page at groot36-yep.github.io/shelf
 ```
 
 Run from source: `npm install`, then `npm start`. Build the Windows installer: `npm run dist:win`.
-Every release is built by GitHub Actions on Windows, after the safety tests pass there.
+Before a change: `npm run lint`, `npm run types`, `npm test` and `npm run test:window`. GitHub runs them for every pull
+request too. Every release is built by GitHub Actions on Windows, after the safety tests pass there.
 
 ## Credits
 

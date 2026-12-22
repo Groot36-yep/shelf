@@ -58,7 +58,7 @@ function read(file) {
   } catch (e) {
     return { ok: false, error: plain(e) };
   } finally {
-    try { f.dispose(); } catch (e) {}
+    try { f.dispose(); } catch (e) { /* nothing left to let go of */ }
   }
 }
 
@@ -69,7 +69,7 @@ function originalYear(f) {
   try {
     const x = f.getTag(T.TagTypes.Xiph, false);
     if (x) { const v = y(x.getFieldFirstValue('ORIGINALDATE')) || y(x.getFieldFirstValue('ORIGINALYEAR')); if (v) return v; }
-  } catch (e) {}
+  } catch (e) { /* no tags of that kind */ }
   try {
     const id = f.getTag(T.TagTypes.Id3v2, false);
     if (id) {
@@ -78,14 +78,14 @@ function originalYear(f) {
       const u = id.getFramesByClassType(T.Id3v2FrameClassType.UserTextInformationFrame).find((fr) => /^original ?(year|date)$/i.test(fr.description || ''));
       if (u) return y((u.text || [])[0]);
     }
-  } catch (e) {}
+  } catch (e) { /* no tags of that kind */ }
   return 0;
 }
 
 /** The front cover's bytes (or null). */
 function cover(file) {
   let f;
-  try { f = open(file); const pic = frontOf(f.tag); return pic ? { mime: pic.mimeType || 'image/jpeg', data: Buffer.from(pic.data.toByteArray()) } : null; } catch (e) { return null; } finally { try { f && f.dispose(); } catch (e) {} }
+  try { f = open(file); const pic = frontOf(f.tag); return pic ? { mime: pic.mimeType || 'image/jpeg', data: Buffer.from(pic.data.toByteArray()) } : null; } catch (e) { return null; } finally { try { f && f.dispose(); } catch (e) { /* nothing left to let go of */ } }
 }
 
 // The current values of the fields in `want` (for Undo), with the cover's bytes when it's among them.

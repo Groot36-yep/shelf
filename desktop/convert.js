@@ -13,6 +13,7 @@ const fsp = fs.promises;
 const path = require('path');
 const { spawn } = require('child_process');
 const tags = require('./tags.js');
+const { place } = require('./safecopy.js');
 
 const unpacked = (p) => p.replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
 const ffmpegPath = () => unpacked(require('ffmpeg-static'));
@@ -33,7 +34,7 @@ function run(args, ms) {
   return new Promise((resolve, reject) => {
     let err = '';
     const p = spawn(ffmpegPath(), args, { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
-    const t = setTimeout(() => { try { p.kill(); } catch (e) {} }, ms || 600000);
+    const t = setTimeout(() => { try { p.kill(); } catch (e) { /* it already ended */ } }, ms || 600000);
     p.stderr.on('data', (d) => { err = (err + d).slice(-2000); });
     p.on('error', (e) => { clearTimeout(t); reject(e); });
     p.on('close', (code) => { clearTimeout(t); if (code === 0) resolve(); else reject(new Error('ffmpeg: ' + (err.trim().split('\n').pop() || 'exit ' + code))); });
@@ -59,7 +60,7 @@ async function toSmaller(source, target, format) {
     if (!after.ok || Math.abs(after.duration - before.duration) > 1.5) throw new Error('The converted song came out a different length, so it wasn’t used.');
     await tags.copyAll(source, tmp);
     if (fs.existsSync(target)) throw Object.assign(new Error('A file with that name is already there.'), { code: 'EXISTS' });
-    await fsp.rename(tmp, target);
+    await place(tmp, target);
     return { size: (await fsp.stat(target)).size };
   } catch (e) {
     await fsp.unlink(tmp).catch(() => {});

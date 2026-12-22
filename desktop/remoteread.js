@@ -99,6 +99,7 @@ async function open(sftp) {
       }
       res.end();
     } catch (e) {
+      if (!gone && !closed) f.errors++; // the read itself failed: not the video's fault
       res.destroy();
     }
   }
@@ -112,11 +113,13 @@ async function open(sftp) {
     let size;
     try { size = Number((await p((cb) => sftp.fstat(handle, cb))).size) || 0; } catch (e) { await p((cb) => sftp.close(handle, cb)).catch(() => {}); throw e; }
     const token = crypto.randomBytes(16).toString('hex');
-    const f = { path: remotePath, handle, size };
+    const f = { path: remotePath, handle, size, errors: 0 };
     files.set(token, f);
     let done = false;
     return {
       url: 'http://127.0.0.1:' + port + '/' + token, size,
+      // Did reading it from the server fail at any point? (Then what ffmpeg made of it says nothing about the video.)
+      failed: () => f.errors > 0 || closed,
       // The same file as a file handle (for probe.js, which reads the running time from the header).
       fh: {
         read: async (buf, off, len, pos) => {

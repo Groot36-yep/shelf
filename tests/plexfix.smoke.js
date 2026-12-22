@@ -68,7 +68,7 @@ const EPS = [[1, 'Stanley S. SquarePants'], [2, 'Spy Buddies'], [3, 'Rise and Sh
   // Fix My Plex Library.
   await win.evaluate(() => window.ShelfSend.refresh());
   await win.waitForSelector('#fixLibBtn:not([hidden])', { state: 'attached', timeout: 5000 });
-  await win.click('#menuBtn'); await win.click('#fixLibBtn');
+  await win.click('#toolsBtn'); await win.click('#fixLibBtn');
   // Files in more than one show: you pick which to fix (all ticked to start with).
   await win.waitForSelector('#fixPickSheet[open]', { timeout: 15000 });
   const showsIn = () => win.$$eval('#fpList .fp-row', (rows) => rows.map((r) => r.querySelector('b').textContent + ': ' + r.querySelector('small').textContent));

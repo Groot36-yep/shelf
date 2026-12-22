@@ -2,6 +2,7 @@
  * Shelf desktop — the small, fixed list of things the window may ask for.
  * The window never gets direct access to your disk or to Node.
  */
+/* global window */
 'use strict';
 
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
@@ -59,6 +60,8 @@ contextBridge.exposeInMainWorld('shelfNative', {
   getLibrary: () => ipcRenderer.invoke('shelf:getLibrary'),
   pickLibrary: () => ipcRenderer.invoke('shelf:pickLibrary'),
   rename: (ops, mode) => ipcRenderer.invoke('shelf:rename', ops, mode),
+  // A rename Shelf was closed in the middle of: { done, left } files (told once).
+  recovered: () => ipcRenderer.invoke('shelf:recovered').then((r) => ({ done: Number(r && r.done) || 0, left: Number(r && r.left) || 0 })),
   canUndo: () => ipcRenderer.invoke('shelf:canUndo'),
   undo: () => ipcRenderer.invoke('shelf:undo'),
   showLibrary: () => ipcRenderer.invoke('shelf:showInFolder'),
@@ -122,13 +125,25 @@ contextBridge.exposeInMainWorld('shelfNative', {
   serverForgetPlex: () => ipcRenderer.invoke('shelf:serverForgetPlex'),
   serverOptions: (o) => ipcRenderer.invoke('shelf:serverOptions', o && typeof o === 'object' ? {
     autoSend: typeof o.autoSend === 'boolean' ? o.autoSend : undefined, verify: typeof o.verify === 'boolean' ? o.verify : undefined,
-    scan: typeof o.scan === 'boolean' ? o.scan : undefined, tidy: typeof o.tidy === 'boolean' ? o.tidy : undefined
+    scan: typeof o.scan === 'boolean' ? o.scan : undefined, tidy: typeof o.tidy === 'boolean' ? o.tidy : undefined, check: typeof o.check === 'boolean' ? o.check : undefined
   } : {}),
   serverRetrust: (fp) => ipcRenderer.invoke('shelf:serverRetrust', String(fp || '')),
   serverForget: (removeKey) => ipcRenderer.invoke('shelf:serverForget', !!removeKey),
   sendPlan: (paths) => ipcRenderer.invoke('shelf:sendPlan', Array.isArray(paths) ? paths.map(String) : null),
-  send: (paths, how) => ipcRenderer.invoke('shelf:send', Array.isArray(paths) ? paths.map(String) : null, { replace: !!(how && how.replace) }),
+  send: (paths, how) => ipcRenderer.invoke('shelf:send', Array.isArray(paths) ? paths.map(String) : null, { replace: !!(how && how.replace), unchecked: !!(how && how.unchecked) }),
   sendStop: () => ipcRenderer.invoke('shelf:sendStop'),
+  // Check Video Health (desktop/healthcheck.js): on this PC (picked, or in the list) or all of your Plex libraries. Only looks.
+  healthPick: (kind) => ipcRenderer.invoke('shelf:healthPick', kind === 'folder' ? 'folder' : 'files'),
+  healthScan: (o) => ipcRenderer.invoke('shelf:healthScan', {
+    where: ['server', 'picked', 'list'].includes(o && o.where) ? o.where : 'picked', paths: Array.isArray(o && o.paths) ? o.paths.map(String).slice(0, 5000) : [], full: !!(o && o.full), again: !!(o && o.again)
+  }),
+  healthStop: () => ipcRenderer.invoke('shelf:healthStop'),
+  healthReveal: (p) => ipcRenderer.invoke('shelf:healthReveal', String(p || '')),
+  onHealth: (fn) => {
+    const listener = (e, m) => fn(m && typeof m === 'object' ? JSON.parse(JSON.stringify(m)) : {});
+    ipcRenderer.on('shelf:healthProgress', listener);
+    return () => ipcRenderer.removeListener('shelf:healthProgress', listener);
+  },
   // Fix My Plex Library: the files already on your server (renamed there, nothing is copied).
   plexLibraryScan: (only) => ipcRenderer.invoke('shelf:plexLibraryScan', only === 'all' ? 'all' : 'problems'),
   plexLibraryFix: (ops) => ipcRenderer.invoke('shelf:plexLibraryFix', Array.isArray(ops) ? ops.map((o) => Object.assign({
@@ -224,7 +239,7 @@ contextBridge.exposeInMainWorld('shelfNative', {
     return () => ipcRenderer.removeListener('shelf:sendProgress', listener);
   },
   onProgress: (fn) => {
-    const listener = (e, p) => fn({ done: Number(p.done) || 0, total: Number(p.total) || 0, smaller: typeof p.smaller === 'number' ? p.smaller : null });
+    const listener = (e, p) => fn({ done: Number(p.done) || 0, total: Number(p.total) || 0, smaller: typeof p.smaller === 'number' ? p.smaller : null, copying: typeof p.copying === 'number' ? p.copying : null });
     ipcRenderer.on('shelf:progress', listener);
     return () => ipcRenderer.removeListener('shelf:progress', listener);
   }

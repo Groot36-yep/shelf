@@ -4,6 +4,7 @@
 
   var P = window.ShelfParser;
   var S = window.ShelfSources;
+  var plainError = window.ShelfUtil.plain, countOf = window.ShelfUtil.count;
 
   // The bridge to the app (see desktop/preload.js): the only way this window can touch files.
   var native = window.shelfNative;
@@ -52,7 +53,7 @@
   }
 
   function saveKey(key, name) {
-    setTimeout(syncKeyStates, 0);
+    setTimeout(settingsUi.syncKeyStates, 0);
     name = name || 'tmdb';
     if (name === 'tmdb') settings.tmdbKey = key; else if (name === 'tvdb') settings.tvdbKey = key; else if (name === 'acoustid') settings.acoustKey = key; else settings.tvdbPin = key;
     native.setKey(name, key).then(function (stored) {
@@ -100,14 +101,6 @@
     (children || []).forEach(function (c) { if (c) n.appendChild(typeof c === 'string' ? document.createTextNode(c) : c); });
     return n;
   }
-  function svgArrow() {
-    var ns = 'http://www.w3.org/2000/svg';
-    var s = document.createElementNS(ns, 'svg');
-    s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('class', 'arrow'); s.setAttribute('aria-hidden', 'true');
-    var p = document.createElementNS(ns, 'path'); p.setAttribute('d', 'M5 12h14M13 6l6 6-6 6');
-    s.appendChild(p);
-    return s;
-  }
   function initials(s) {
     var w = (s || '?').replace(/^(the|a|an)\s+/i, '').split(/\s+/).filter(Boolean);
     return ((w[0] || '?')[0] + (w[1] ? w[1][0] : '')).toUpperCase();
@@ -137,16 +130,18 @@
     return (i >= 3 ? b.toFixed(1) : Math.round(b)) + ' ' + u[i];
   }
   var toastTimer;
-  function toast(msg) {
+  // Up long enough to read (about 15 characters a second), and for as long as the mouse is on it.
+  function toast(msg, ms) {
     var t = $('toast'), was = !t.hidden && !t.classList.contains('is-out');
     t.textContent = msg; t.hidden = false;
     t.classList.remove('is-out');
     if (!was) { t.classList.remove('is-in'); void t.offsetWidth; t.classList.add('is-in'); } // replay the entrance
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(function () {
+    toastTimer = setTimeout(function go() {
+      if (t.matches(':hover')) { toastTimer = setTimeout(go, 800); return; }
       t.classList.remove('is-in'); t.classList.add('is-out');
       toastTimer = setTimeout(function () { t.hidden = true; t.classList.remove('is-out'); }, 170);
-    }, 3200);
+    }, ms || Math.min(12000, Math.max(3200, String(msg).length * 65)));
   }
   // ---------- "Working…": whatever Shelf is busy with, shown in the top bar (never a silent freeze) ----------
   var jobs = [], lookups = '';
@@ -186,7 +181,6 @@
   }
 
   // ---------- Items ----------
-  var PLEX_STATE = { matched: 'On server · Plex matched it', unmatched: 'On server · Plex couldn’t match it', missing: 'On server · Plex hasn’t added it' };
   function makeItem(name, relPath, size, fullPath, parents) {
     var folders = Array.isArray(parents) ? parents.map(String) : String(relPath || '').split('/').slice(0, -1);
     var parsed = P.parsePath(name, folders);
@@ -312,7 +306,6 @@
   }
 
   // ---------- Matching ----------
-  var running = 0;
   var networkWarned = false;
   // A subtitle next to a video with the same name ("Film.mkv" + "Film.en.srt") just follows that video's match.
   function stemKey(item) {
@@ -400,7 +393,7 @@
 
   function matchItem(item, query) {
     item.status = 'matching'; item.error = ''; item.confirmed = false;
-    running++; scheduleRender();
+    scheduleRender();
     var parsed = item.parsed;
     if (!query && item.kind === 'movie' && parsed.altTv && !item.triedTv) {
       item.triedTv = true;
@@ -415,7 +408,6 @@
             numberFromTitle: true // not evidence of how this show's files are numbered
           });
         }
-        running--;
         return matchItem(item);
       });
     }
@@ -426,7 +418,7 @@
       item.error = item.kind === 'episode'
         ? 'Couldn’t tell which show this is from its name or folder. Type the show name below.'
         : 'Couldn’t read a title from this name. Type it below.';
-      running--; scheduleRender();
+      scheduleRender();
       return Promise.resolve();
     }
     item.sent = { to: item.kind === 'movie' ? 'TMDB' : tvService(), text: title + (item.kind === 'movie' && year ? ' · ' + year : '') };
@@ -476,7 +468,7 @@
       if (err.code === 'nokey' || err.code === 'auth') item.needsKey = true;
       if (err.code === 'network' && !networkWarned) { networkWarned = true; toast(err.message); }
     }).then(function () {
-      running--; followVideo(item); scheduleRender();
+      followVideo(item); scheduleRender();
     });
   }
 
@@ -512,7 +504,7 @@
   function applyStatus(item) {
     if (['error', 'nomatch', 'skipped', 'done', 'pending'].indexOf(item.status) >= 0) return;
     // (A file Plex shows wrongly only waits for you when Plex's order is to blame; a rename fixes the rest.)
-    var problem = item.epProblem || (plexOrderIsWrong(linkedVideo(item) || item) ? plexDiffers(item) : '');
+    var problem = item.epProblem || (episodeUi.plexOrderIsWrong(linkedVideo(item) || item) ? episodeUi.plexDiffers(item) : '');
     if (item.showAmbiguous && !item.confirmed) { item.status = 'review'; item.error = item.showError; return; }
     if (item.confirmed) { item.status = 'review'; item.error = item.epBlock ? problem : ''; return; }
     item.status = item.showStatus === 'matched' && !problem ? 'matched' : 'review';
@@ -662,7 +654,7 @@
   }
 
   function choose(item, index) {
-    remember('your pick for “' + item.name + '”');
+    undo.remember('your pick for “' + item.name + '”');
     if (item.linkTo) { item.linkTo = null; item.unlinked = true; } // picking for a subtitle on its own
     item.choice = index;
     item.confirmed = true;
@@ -758,7 +750,7 @@
       if (ce && v.fullPath && native.cardFrame) {
         var kt = el('span', { class: 'kthumb', 'aria-hidden': 'true' });
         kc.replaceChild(kt, kc.firstChild);
-        cardFrame(v, ce.card, 120).then(function (url) { if (url) kt.appendChild(el('img', { src: url, alt: '' })); });
+        episodeUi.cardFrame(v, ce.card, 120).then(function (url) { if (url) kt.appendChild(el('img', { src: url, alt: '' })); });
       }
       return kc;
     }
@@ -860,7 +852,7 @@
     if (item.status === 'nomatch') return 'Couldn’t find it. Open it to search by name.';
     if (dupeIds[item.id]) return 'Another file would get the same name.';
     if (!needsReview(item)) return '';
-    var iss = item.kind === 'episode' && current(item) && issueFor(item);
+    var iss = item.kind === 'episode' && current(item) && episodeUi.issueFor(item);
     var v = videoOf(item);
     if (iss && iss.kind === 'apart') return 'Holds ' + ((v.episode && v.episode.entries) || []).length + ' episodes that aren’t next to each other.';
     if (iss && iss.kind === 'single') return 'One title card found. One long episode, or two?';
@@ -908,229 +900,32 @@
       ask = el('div', { class: 'shelf-ask' + (v.numberSure ? '' : ' unsure') }, [
         el('span', { text: v.numberSure ? 'Each file is' : 'Each file is…?' }),
         el('div', { class: 'segmented small', role: 'group', 'aria-label': 'Each file of ' + title + ' is' }, [['segments', 'One cartoon'], ['halfhours', 'A half-hour']].map(function (m) {
-          return el('button', { type: 'button', 'aria-pressed': mode === m[0] ? 'true' : 'false', text: m[1], onclick: function () { setNumbering(c, m[0]); } });
+          return el('button', { type: 'button', 'aria-pressed': mode === m[0] ? 'true' : 'false', text: m[1], onclick: function () { review.setNumbering(c, m[0]); } });
         }))
       ]);
     }
     // Split All: every file of this show that holds more than one episode gets one file per episode.
-    var toSplit = tv ? sh.items.filter(function (i) { return !i.linkTo && splittable(i); }) : [];
+    var toSplit = tv ? sh.items.filter(function (i) { return !i.linkTo && fixUi.splittable(i); }) : [];
     var splitBtn = toSplit.length > 1 ? el('button', { type: 'button', class: 'link-btn shelf-split', text: 'Split All (' + toSplit.length + ')', disabled: scanning ? 'disabled' : null,
-      title: 'Give every episode in these ' + toSplit.length + ' files its own file. Shelf finds the gaps; nothing is cut until Rename Now.', onclick: function () { splitAll(toSplit); } }) : null;
+      title: 'Give every episode in these ' + toSplit.length + ' files its own file. Shelf finds the gaps; nothing is cut until Rename Now.', onclick: function () { fixUi.splitAll(toSplit); } }) : null;
     // Check All: every episode of this show with how Shelf knows it, on one page.
     var checkBtn = tv && c && !busy ? el('button', { type: 'button', class: 'link-btn shelf-check', text: 'Check All' + (check ? ' (' + check + ')' : ''),
-      title: 'See every episode of ' + title + ' with its title card or what was heard, and say they’re right', onclick: function () { openReview(showIdKey(c)); } }) : null;
+      title: 'See every episode of ' + title + ' with its title card or what was heard, and say they’re right', onclick: function () { review.openReview(showIdKey(c)); } }) : null;
     // Missing Episodes (missingui.js): which episodes of this show you don't have, here or on your server.
     var missBtn = tv && c && !busy && window.ShelfMissingUI ? el('button', { type: 'button', class: 'link-btn shelf-check shelf-missing', text: 'Missing Episodes',
       title: 'See which episodes of ' + title + ' you don’t have yet (in this list and on your Plex server)', onclick: function () { window.ShelfMissingUI.open(showIdKey(c)); } }) : null;
     return el('div', { class: 'shelf-head' }, [shelfPoster(sh, 'shelf-poster'), el('div', { class: 'shelf-titles' }, [el('h3', { text: title }), meta, el('div', { class: 'shelf-links' }, [checkBtn, missBtn, splitBtn])]), ask]);
   }
-  // ---------- Check All: every episode of a show at a glance, with how Shelf knows it ----------
-  // Each file gets a card: the title card Shelf read (its picture), or the words it heard (the quote, the telling
-  // words marked), or a plain "known by its file name"; the name it will get; and for a split, the moment of each
-  // cut (the last frame before and the first after), which you can move earlier or later. "Right" settles a file,
-  // "Fix…" opens Check Episodes, "Mark All Right" settles every one that can be. All keyboard-friendly.
-  var rv = { ids: [], filter: 'all', lists: {}, focus: null };
-  function rvVideos(showKey) {
-    var vids = items.filter(function (i) { return i.kind === 'episode' && !i.linkTo && i.parsed.isVideo && current(i) && ['done', 'skipped'].indexOf(i.status) < 0; });
-    if (showKey) vids = vids.filter(function (i) { return showIdKey(current(i)) === showKey; });
-    var seen = shelves(items).reduce(function (a, sh) { return a.concat(sh.items); }, []);
-    return vids.sort(function (a, b) { return seen.indexOf(a) - seen.indexOf(b); });
-  }
-  function openReview(showKey) {
-    var vids = rvVideos(showKey);
-    if (!vids.length) { toast('No TV episodes to check.'); return; }
-    rv.ids = vids.map(function (v) { return v.id; }); rv.show = showKey || null; rv.filter = vids.some(needsReview) && vids.filter(needsReview).length < vids.length ? rv.filter : 'all';
-    var shows = {}; vids.forEach(function (v) { var c = current(v); shows[showIdKey(c)] = c; });
-    work('Getting the episodes ready…', function () {
-      return Promise.all(Object.keys(shows).map(function (k) { return listFor(shows[k]).then(function (l) { rv.lists[k] = l; }, function () { rv.lists[k] = []; }); }));
-    }).then(function () {
-      var c0 = current(vids[0]);
-      $('rvTitle').textContent = 'Check All';
-      $('rvTitle').textContent = Object.keys(shows).length === 1 ? 'Check All: ' + c0.title : 'Check All';
-      $('rvSub').textContent = 'Each episode with how Shelf knows it: the title card it read, what it heard, or just the file name. Anything wrong? Inspect… plays it so you can change it.';
-      renderReview();
-      var d = $('reviewSheet'); if (!d.open) d.showModal();
-      setTimeout(function () { var first = $('rvBody').querySelector('.rv-card.is-need') || $('rvBody').querySelector('.rv-card'); if (first) first.focus(); }, 60);
-    });
-  }
-  function rvList(v) { var c = current(v); return (c && rv.lists[showIdKey(c)]) || []; }
-  // A picture from the video (only for videos on this computer that Shelf may look inside).
-  function rvFrame(v, t, w, alt) {
-    var img = el('img', { class: 'rv-img', alt: alt || '', loading: 'lazy' });
-    var box = el('div', { class: 'rv-pic' }, [img]);
-    if (!v.fullPath) { box.classList.add('is-none'); return box; }
-    cardFrame(v, t, w).then(function (u) { if (u) { img.src = u; box.classList.add('is-in'); } else box.classList.add('is-none'); });
-    return box;
-  }
-  function rvQuote(text, words) {
-    var out = el('blockquote', { class: 'rv-quote' });
-    var ws = (words || []).filter(Boolean);
-    String(text || '').split(/(\s+)/).forEach(function (tok) {
-      var w = P.heardWords(tok)[0];
-      out.appendChild(w && ws.indexOf(w) >= 0 ? el('mark', { text: tok }) : document.createTextNode(tok));
-    });
-    return out;
-  }
-  // A picture from the video with what it is on it ("Title card · 1:08", "Heard at 0:31", "From the video · 1:00").
-  function rvShot(v, t, label, alt) {
-    return el('figure', { class: 'rv-proof is-card' }, [rvFrame(v, t, 480, alt), el('figcaption', { text: label + ' · ' + fmtClock(t) })]);
-  }
-  // Where to take a picture of an episode Shelf didn't see a title card of: where a card was read in this video if
-  // any, else about a minute into its part of the video (where most cartoons' cards are), so there's always
-  // something to recognise it by.
-  function rvGuessT(v, e) {
-    var es = (v.episode && v.episode.entries) || [], k = Math.max(0, es.findIndex(function (x) { return x.season === e.season && x.number === e.number; }));
-    var secs = v.minutes ? v.minutes * 60 : 0, from = secs && es.length > 1 ? (secs * k) / es.length : 0;
-    var read = (v.cards || []).filter(function (c) { return c.part === k && c.t != null && !c.heard; })[0];
-    if (read) return read.t;
-    return Math.round(from + (secs ? Math.min(60, (secs / Math.max(1, es.length)) * 0.15) : 60));
-  }
-  // How Shelf knows one episode of this file: → a picture from the video (never none, so you can always see which
-  // episode it is) and what it read, heard or went by.
-  function rvProof(v, e, proofs) {
-    var p = proofs.filter(function (x) { return x.key === e.season + 'x' + e.number; })[0];
-    if (p && p.heard) return el('div', { class: 'rv-proof-stack' }, [rvShot(v, p.t, 'Heard at', 'The moment this was said'), rvQuote(p.text, p.words)]);
-    if (p) return rvShot(v, p.t, p.manual ? 'Title card you marked' : 'Title card', 'Title card of ' + e.name);
-    var how = v.episode ? v.episode.how : '';
-    var said = how === 'manual' ? 'You chose this episode.' : how === 'title' ? 'Matched by the episode title in its file name.' : how === 'date' ? 'Matched by the air date in its file name.'
-      : how === 'card' || how === 'heard' ? 'Goes with the episode Shelf recognised next to it.' : 'Known only by its file name. Read Title Cards can check it.';
-    if (!v.fullPath) return el('figure', { class: 'rv-proof is-none' }, [el('div', { class: 'rv-noproof', text: said })]);
-    return el('div', { class: 'rv-proof-stack' }, [rvShot(v, rvGuessT(v, e), 'From the video', 'A moment from ' + e.name), el('div', { class: 'rv-noproof', text: said })]);
-  }
-  function rvNames(v) { return (splitOf(v) ? pieceNames(v) : [plexFor(v)]).filter(Boolean).map(function (p) { return p.file; }); }
-  // A split's cut: the last frame before it and the first after, and buttons to move it.
-  function rvCut(v, k) {
-    var pcs = v.split.pieces, at = pcs[k].end;
-    var move = function (d) {
-      remember('moving cut ' + (k + 1) + ' of “' + v.name + '”', 'cut:' + v.id + ':' + k);
-      var lo = pcs[k].start + 30, hi = pcs[k + 1].end - 30, t = Math.max(lo, Math.min(hi, pcs[k].end + d));
-      pcs[k].end = t; pcs[k + 1].start = t; v.confirmed = true; renderReview(v.id); scheduleRender();
-    };
-    return el('div', { class: 'rv-cut' }, [
-      el('div', { class: 'rv-cut-pics' }, [rvFrame(v, Math.max(0, at - 1), 320, 'Just before the cut'), rvFrame(v, at + 1, 320, 'Just after the cut')]),
-      el('div', { class: 'rv-cut-row' }, [
-        el('span', { class: 'rv-cut-at', text: 'Cut ' + (k + 1) + ' at ' + fmtClock(at) }),
-        el('span', { class: 'flex' }),
-        el('button', { type: 'button', class: 'pill small-pill', text: '◂ 2 s', title: 'Move the cut 2 seconds earlier', onclick: function () { move(-2); } }),
-        el('button', { type: 'button', class: 'pill small-pill', text: '◂ ½ s', title: 'Move the cut half a second earlier', onclick: function () { move(-0.5); } }),
-        el('button', { type: 'button', class: 'pill small-pill', text: '½ s ▸', title: 'Move the cut half a second later', onclick: function () { move(0.5); } }),
-        el('button', { type: 'button', class: 'pill small-pill', text: '2 s ▸', title: 'Move the cut 2 seconds later', onclick: function () { move(2); } })
-      ])
-    ]);
-  }
-  // Settles one file as it's shown. → true when it changed something that needs the show worked out again.
-  // Whether "Right" can settle it: not when Shelf has no episode for it, or it must be split first.
-  function rvCanRight(v) { return !!(v.episode && !(v.episode.needsSplit && !v.split) && !v.showAmbiguous); }
-  function rvRight(v) {
-    var ep = v.episode;
-    if (!rvCanRight(v)) return false;
-    v.checked = true;
-    if (!needsReview(v)) return false;
-    if (ep && v.epBlock && !v.split) {
-      var es = ep.entries && ep.entries.length ? ep.entries : [{ season: ep.season, number: ep.number, name: ep.name }];
-      var last = es[es.length - 1];
-      v.manualEp = { season: es[0].season, number: es[0].number, end: inRow(es) && last.number > es[0].number ? last.number : null, name: P.joinNames(es), entries: es.map(function (e) { return { season: e.season, number: e.number, name: e.name, runtime: e.runtime || null, card: e.card != null ? e.card : null }; }) };
-    }
-    v.confirmed = true;
-    return true;
-  }
-  function rvSettle(vs) {
-    remember(vs.length === 1 ? 'checking “' + vs[0].name + '”' : 'marking ' + vs.length + ' files right');
-    var shows = {}, again = false;
-    vs.forEach(function (v) { if (rvRight(v)) { again = true; var c = current(v); if (c) shows[showIdKey(c)] = c; } });
-    var p = again ? Promise.all(Object.keys(shows).map(function (k) { return resolveShow(shows[k]); })) : Promise.resolve();
-    return p.then(function () { render(); renderReview(); });
-  }
-  function rvCard(v) {
-    var proofs = cardsForCached(v, rvList(v));
-    var rows = episodeRows(v), need = needsReview(v), iss = issueFor(v);
-    var names = rvNames(v);
-    var eps = el('div', { class: 'rv-eps' }, rows.map(function (e) {
-      return el('div', { class: 'rv-ep' }, [el('code', { text: epCode(e) }), el('b', { text: e.name || '' })]);
-    }));
-    var info = [eps,
-      el('div', { class: 'rv-new', title: names.join('\n') + '\n\nNow: ' + v.name }, names.map(function (n) { return el('div', { text: n }); })),
-      el('div', { class: 'rv-was', title: v.name, text: 'Now: ' + v.name })];
-    if (need) info.push(el('p', { class: 'rv-why', text: !v.episode ? 'Shelf couldn’t tell which episode this is. Inspect… plays it so you can pick.' : v.epProblem || v.error || reasonFor(v) }));
-    if (v.split) v.split.pieces.slice(0, -1).forEach(function (pc, k) { info.push(rvCut(v, k)); });
-    var acts = [];
-    if (iss && iss.kind === 'apart' && !v.split) iss.actions.forEach(function (a) {
-      acts.push(el('button', { type: 'button', class: 'pill small-pill' + (acts.length ? '' : ' pill-primary'), text: a.label, onclick: function () { Promise.resolve(a.run()).then(function () { renderReview(v.id); }); } }));
-    });
-    else if (rvCanRight(v)) acts.push(el('button', { type: 'button', class: 'pill small-pill rv-right' + (need ? ' pill-primary' : ''), 'aria-pressed': !need && v.checked ? 'true' : 'false',
-      text: !need && v.checked ? '✓ Checked' : need ? 'It’s Right' : 'Looks Right', title: 'This is right (Enter)', onclick: function () { rvSettle([v]).then(function () { renderReview(v.id); rvNext(v.id); }); } }));
-    if (canLook(v)) acts.push(el('button', { type: 'button', class: 'pill small-pill rv-fix' + (acts.length ? '' : ' pill-primary'), text: 'Inspect…', title: 'Play it to see which episode it is, and change it (F)', onclick: function () { rvFix(v); } }));
-    var proofsBox = el('div', { class: 'rv-proofs' + (rows.length > 1 ? ' is-many' : '') }, rows.map(function (e) { return rvProof(v, e, proofs); }));
-    return el('article', { class: 'rv-card' + (need ? ' is-need' : ' is-ok') + (!need && v.checked ? ' is-checked' : '') + (rows.length > 1 || v.split ? ' is-wide' : ''), tabindex: '0', 'data-id': v.id, 'aria-label': rows.map(function (e) { return epCode(e) + ' ' + e.name; }).join(', ') + (need ? ', needs you' : ', ready') }, [
-      proofsBox, el('div', { class: 'rv-info' }, info), el('div', { class: 'rv-acts' }, acts)
-    ]);
-  }
-  function renderReview(onlyId) {
-    var vids = rv.ids.map(itemById).filter(function (v) { return v && v.status !== 'done' && v.status !== 'skipped'; });
-    var body = $('rvBody'), need = vids.filter(needsReview);
-    $('rvAll').textContent = vids.length; $('rvNeed').textContent = need.length;
-    document.querySelectorAll('#rvFilter [data-rv]').forEach(function (b) { b.setAttribute('aria-pressed', b.dataset.rv === rv.filter ? 'true' : 'false'); });
-    var settleable = vids.filter(function (v) { return needsReview(v) && rvCanRight(v); });
-    // Episodes known only by their file name can be checked from here: Read Title Cards reads just those.
-    var unread = rvUnread(vids);
-    $('rvRead').hidden = !unread.length || scanning;
-    $('rvRead').textContent = 'Read Title Cards (' + unread.length + ')';
-    $('rvAllRight').textContent = 'Mark All Right (' + settleable.length + ')';
-    $('rvAllRight').hidden = !settleable.length;
-    // Only worth filtering when some need you and some don't.
-    $('rvFilter').hidden = !need.length || need.length === vids.length;
-    if ($('rvFilter').hidden) rv.filter = 'all';
-    $('rvProgress').textContent = scanning ? 'Reading title cards…' : need.length ? need.length + (need.length === 1 ? ' needs you' : ' need you') : '✓ All ' + vids.length + ' ready';
-    $('rvProgress').classList.toggle('is-busy', scanning);
-    $('rvProgress').classList.toggle('is-need', !scanning && !!need.length);
-    if (onlyId != null) {
-      var old = body.querySelector('[data-id="' + onlyId + '"]'), v1 = itemById(onlyId);
-      if (old && v1) { var fresh = rvCard(v1); old.replaceWith(fresh); return; }
-    }
-    var shown = rv.filter === 'need' ? need : vids;
-    var keep = document.activeElement && document.activeElement.closest && document.activeElement.closest('.rv-card');
-    var keepId = keep ? keep.dataset.id : null, top = body.scrollTop;
-    body.replaceChildren.apply(body, shown.length ? shown.map(rvCard) : [el('p', { class: 'rv-empty', text: 'Nothing needs you here. ✓' })]);
-    body.scrollTop = top;
-    if (keepId) { var again = body.querySelector('[data-id="' + keepId + '"]'); if (again) again.focus({ preventScroll: true }); }
-  }
-  function rvNext(id) {
-    var cards = Array.prototype.slice.call($('rvBody').querySelectorAll('.rv-card'));
-    var k = cards.findIndex(function (c) { return c.dataset.id === String(id); });
-    var next = cards.slice(k + 1).filter(function (c) { return c.classList.contains('is-need'); })[0] || cards[k + 1];
-    if (next) { next.focus(); next.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
-  }
-  function rvFix(v) { $('reviewSheet').close(); openEditor(v); }
-  function rvUnread(vids) { return vids.filter(function (v) { return !v.cards && canLook(v) && v.parsed.isVideo; }); }
-  on('rvRead', 'click', function () {
-    var vids = rvUnread(rv.ids.map(itemById).filter(Boolean));
-    if (!vids.length || scanning) return;
-    $('rvRead').hidden = true;
-    var p = readCardsOf(vids, false);
-    renderReview();
-    p.then(function () { if ($('reviewSheet').open) renderReview(); });
+  // ---------- Check All (js/reviewui.js) ----------
+  var review = window.ShelfReview({
+    $: $, P: P, canLook: canLook, cardFrame: function () { return episodeUi.cardFrame.apply(null, arguments); }, cardsForCached: cardsForCached, current: current, el: el,
+    epCode: epCode, episodeRows: function () { return episodeUi.episodeRows.apply(null, arguments); }, fmtClock: fmtClock, inRow: function () { return episodeUi.inRow.apply(null, arguments); }, issueFor: function () { return episodeUi.issueFor.apply(null, arguments); }, itemById: itemById,
+    listFor: listFor, needsReview: needsReview, on: on, openEditor: function () { return fixUi.openEditor.apply(null, arguments); }, pieceNames: pieceNames, plexFor: plexFor,
+    readCardsOf: readCardsOf, reasonFor: reasonFor, remember: function (what) { undo.remember(what); }, render: render, resolveShow: resolveShow,
+    scheduleRender: scheduleRender, shelves: shelves, showIdKey: showIdKey, splitOf: splitOf, toast: toast, work: work,
+    workErr: workErr, get items() { return items; }, get numbering() { return numbering; },
+    get scanning() { return scanning; }
   });
-  on('rvDone', 'click', function () { $('reviewSheet').close(); });
-  on('rvAllRight', 'click', function () {
-    var vids = rv.ids.map(itemById).filter(function (v) { return v && needsReview(v) && rvCanRight(v); });
-    rvSettle(vids).then(function () { toast('Marked ' + vids.length + ' right.'); });
-  });
-  document.querySelectorAll('#rvFilter [data-rv]').forEach(function (b) { b.addEventListener('click', function () { rv.filter = b.dataset.rv; renderReview(); }); });
-  $('rvBody').addEventListener('keydown', function (e) {
-    var card = e.target.closest && e.target.closest('.rv-card');
-    if (!card || e.target !== card) return;
-    var cards = Array.prototype.slice.call($('rvBody').querySelectorAll('.rv-card')), k = cards.indexOf(card);
-    var go = function (n) { var c = cards[Math.max(0, Math.min(cards.length - 1, n))]; if (c) { c.focus(); c.scrollIntoView({ block: 'nearest' }); } };
-    // Across a row of the grid with ← →, down a column with ↑ ↓.
-    var cols = Math.max(1, Math.round($('rvBody').clientWidth / (card.offsetWidth + 14)));
-    if (e.key === 'ArrowRight' || e.key === 'j') { e.preventDefault(); go(k + 1); }
-    else if (e.key === 'ArrowLeft' || e.key === 'k') { e.preventDefault(); go(k - 1); }
-    else if (e.key === 'ArrowDown') { e.preventDefault(); go(k + cols); }
-    else if (e.key === 'ArrowUp') { e.preventDefault(); go(k - cols); }
-    else if (e.key === 'Enter' || e.key === 'y') { e.preventDefault(); var b = card.querySelector('.rv-right, .rv-acts .pill-primary'); if (b) b.click(); }
-    else if (e.key === 'f' || e.key === 'F') { e.preventDefault(); var v = itemById(card.dataset.id); if (v && canLook(v)) rvFix(v); }
-  });
-  function setNumbering(c, mode) { numbering[showIdKey(c)] = mode; work('Working out the episodes…', function () { return resolveShow(c); }).then(render, workErr); }
 
   // ---------- Shows on the left: pick one to see just its files ----------
   function renderShows() {
@@ -1239,7 +1034,8 @@
       el('span', { class: 'r-code' + (parts.quiet ? ' muted-code' : ''), text: parts.code }),
       el('span', { class: 'r-name' }, [parts.code === '✂ Split' ? el('span', { class: 'r-split', text: name }) : name]),
       knownFor(item),
-      reason ? el('span', { class: 'r-file reason', text: reason, title: item.relPath }) : el('span', { class: 'r-file', text: item.name, title: item.relPath + (item.size ? ' · ' + fmtSize(item.size) : '') })
+      reason && name !== item.name ? el('span', { class: 'r-file r-two', title: item.relPath }, [el('span', { class: 'r-fname', text: item.name }), el('span', { class: 'r-file reason', text: reason })])
+        : reason ? el('span', { class: 'r-file reason', text: reason, title: item.relPath }) : el('span', { class: 'r-file', text: item.name, title: item.relPath + (item.size ? ' · ' + fmtSize(item.size) : '') })
     ]);
     motionRow(item, row, reason);
     if (item.scan === 'reading') row.classList.add('is-scanning');
@@ -1249,126 +1045,16 @@
     return row;
   }
 
-  // ---------- Needs you: the one thing to settle, as a plain question with its answers ----------
-  // It follows the file you've selected when that one needs you, else the first one in the list; keys 1–9
-  // answer, N goes to the next one, E opens Check Episodes.
-  var needsShownId = null, needsAnswers = [], needsOrder = [];
-  function needsList() { return displayOrder().filter(function (i) { return needsReview(i) && !(i.parsed.isSubtitle && i.linkTo); }); }
-  function questionFor(item) {
-    if (item.kind === 'track' && !dupeIds[item.id]) return music.question(item);
-    var v = videoOf(item), c = current(v), name = c ? c.title : item.parsed.title || item.name;
-    var drawer = function (focusSearch) { return function () { select(item.id); openDrawer(); if (focusSearch) setTimeout(function () { $('searchInput').focus(); }, 60); }; };
-    if (dupeIds[item.id]) {
-      var twin = items.filter(function (o) { return o !== item && dupeIds[o.id] && targetsOf(o).some(function (k) { return targetsOf(item).indexOf(k) >= 0; }); })[0];
-      return { title: 'Two files would get the same name', text: (twin ? '“' + twin.name + '” would be named the same. ' : '') + 'Pick a different match for one of them, or take one off the list. Nothing is renamed until it’s settled.',
-        actions: [{ label: 'Take This One Off the List', run: function () { select(item.id); $('removeBtn').click(); } }].concat(twin ? [{ label: 'Show the Other One', link: true, run: function () { select(twin.id); } }] : []) };
-    }
-    if (item.status === 'error' && item.needsKey) return { title: 'Movies need a TMDB key', text: 'It’s free from themoviedb.org and takes a minute. Shelf keeps it encrypted on this PC and only ever sends it to TMDB.',
-      actions: [{ label: 'Add a Key…', run: function () { openSettings('keys', 'keyInput'); } }] };
-    if (item.status === 'error') return { title: 'Couldn’t look up “' + (item.parsed.title || item.name) + '”', text: 'Check that this PC is online, then try again.', actions: [{ label: 'Try Again', run: retryFailed }] };
-    if (item.status === 'nomatch') return { title: 'Shelf couldn’t find “' + (item.parsed.title || item.name) + '”', text: 'Search for it by name. A typo or an extra word in the file name is the usual reason.',
-      actions: [{ label: 'Search by Name…', run: drawer(true) }] };
-    if (item.showAmbiguous && !item.confirmed) {
-      return { title: 'Which ' + (item.kind === 'movie' ? 'movie' : 'show') + ' is this?', text: 'A few have this name. Pick the one this file is.',
-        actions: item.candidates.slice(0, 3).map(function (cd, idx) { return { label: cd.title + (cd.year ? ' (' + cd.year + ')' : ''), run: function () { choose(item, idx); } }; })
-          .concat([{ label: 'Something Else…', link: true, run: drawer(true) }]) };
-    }
-    if (v.kind === 'episode' && c && v.segmented && !v.numberSure) {
-      return { title: 'Is each ' + c.title + ' file one cartoon, or a half-hour?', text: 'Cartoon shows air two or three short cartoons in each half-hour. Tell Shelf how your files are cut, and it numbers every one of them right.',
-        actions: [{ label: 'One Cartoon', run: function () { setNumbering(c, 'segments'); } }, { label: 'A Half-Hour', run: function () { setNumbering(c, 'halfhours'); } }] };
-    }
-    var iss = v.kind === 'episode' && c ? issueFor(item) : null;
-    if (iss) {
-      var acts = iss.actions.filter(function (a) { return !/^Inspect/.test(a.label); }).map(function (a) { return { label: a.label, run: a.run, link: a.link, title: a.title }; });
-      // "Which episodes are in this file?": what Shelf thinks comes first, to keep with one key.
-      var mine = iss.kind === 'check' ? episodeRows(v, item) : [];
-      if (mine.length) {
-        acts.unshift({ label: epCode(mine[0]) + (mine.length > 1 ? '–E' + pad2(mine[mine.length - 1].number) : '') + ' ' + P.joinNames(mine), hint: 'Shelf’s pick',
-          run: function () { useEntries(v, mine.map(function (e) { return Object.assign({}, e); }), 'Saved: ' + P.joinNames(mine) + '.'); } });
-      }
-      return { title: iss.kind === 'single' && v.episode ? v.episode.name + ': one long episode, or two?' : iss.title, text: iss.text, actions: acts, picks: iss.kind === 'check' };
-    }
-    var label = rowParts(item).code ? rowParts(item).code + ' ' + rowParts(item).name : name;
-    return { title: 'Is this ' + label + '?', text: 'Shelf isn’t sure. ' + (item.kind === 'movie' ? 'If it’s right, say so; if not, search for the right one.' : 'Check the episode, and change it if it’s wrong.'),
-      actions: [{ label: 'Yes, That’s Right', run: function () { choose(item, item.choice); } }, { label: 'Change…', run: drawer(item.kind === 'movie') }], picks: item.kind === 'episode' };
-  }
-  function renderNeeds() {
-    var box = $('needs'), list = needsList();
-    var old = document.querySelector('.row-item.is-asked');
-    if (old) old.classList.remove('is-asked');
-    if (!list.length) {
-      needsAnswers = []; needsOrder = [];
-      if (!box.hidden) { var a = move(box, [{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'scale(0.98)' }], { duration: 180, easing: EASE_IN }); if (a) a.onfinish = function () { if (!needsList().length) box.hidden = true; }; else box.hidden = true; }
-      needsShownId = null;
-      return;
-    }
-    var sel = itemById(selectedId);
-    var item = sel && list.indexOf(sel) >= 0 ? sel : list.filter(function (i) { return i.id === needsShownId; })[0];
-    if (!item) { // the one it was asking about is settled: on to the one after it
-      var was = needsOrder.indexOf(needsShownId);
-      item = was < 0 ? list[0] : needsOrder.slice(was + 1).concat(needsOrder.slice(0, was)).map(itemById).filter(function (i) { return i && list.indexOf(i) >= 0; })[0] || list[0];
-    }
-    needsOrder = list.map(function (i) { return i.id; });
-    var askedRow = document.querySelector('.row-item[data-id="' + item.id + '"]');
-    if (askedRow) askedRow.classList.add('is-asked');
-    var at = list.indexOf(item), q = questionFor(item), v = videoOf(item);
-    var answers = q.actions.slice();
-    var paint = function () {
-      needsAnswers = answers.filter(function (a) { return !a.link; });
-      var keyed = 0;
-      var btns = answers.map(function (a) {
-        var key = a.link ? '' : String(++keyed);
-        return el('button', { type: 'button', class: 'answer' + (a.link ? ' link' : keyed === 1 && !a.link ? ' primary' : ''), title: a.title || (key ? 'Press ' + key : ''), onclick: function () { a.run(); } },
-          [el('span', { text: a.label })].concat(a.hint ? [el('em', { class: 'hint', text: a.hint })] : [], key && keyed <= 9 ? [el('kbd', { text: key })] : []));
-      });
-      if (canLook(v) && v.parsed.isVideo && v.kind === 'episode' && !scanning) btns.push(el('button', { type: 'button', class: 'answer link', title: 'Play the video and see for yourself (E)', onclick: function () { select(item.id); openEditor(item); } }, [el('span', { text: 'Inspect…' }), el('kbd', { text: 'E' })]));
-      actions.replaceChildren.apply(actions, btns);
-      box.classList.toggle('is-wide', btns.length > 3 || answers.reduce(function (n, a) { return n + a.label.length; }, 0) > 34);
-    };
-    // (A small warning mark until there's a picture: the title card it's about, the album cover, or the poster.)
-    var thumb = el('div', { class: 'needs-thumb is-icon', 'aria-hidden': 'true' }, [svgIcon(['M12 8v5', 'M12 16.5v.01', 'M10.3 3.9L2.6 17.5A2 2 0 0 0 4.3 20.5h15.4a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z'])]);
-    var showPic = function (img, poster) { thumb.classList.remove('is-icon'); thumb.classList.toggle('poster', !!poster); thumb.replaceChildren(img); };
-    var card = v.episode && (v.episode.entries || []).filter(function (e) { return e.card != null; })[0];
-    if (item.kind === 'track') { var mc = music.coverUrl(item); if (mc) mc.then(function (url) { if (url) showPic(el('img', { src: url, alt: '' }), true); }); }
-    else if (card && v.fullPath) cardFrame(v, card.card, 240).then(function (url) { if (url) showPic(el('img', { src: url, alt: '' })); });
-    else if (current(v) && current(v).poster && settings.posters) {
-      var warn = thumb.firstChild, pimg = el('img', { src: current(v).poster, alt: '', referrerpolicy: 'no-referrer' });
-      pimg.addEventListener('error', function () { thumb.classList.remove('poster'); thumb.classList.add('is-icon'); thumb.replaceChildren(warn); });
-      showPic(pimg, true);
-    }
-    var actions = el('div', { class: 'needs-actions' });
-    var go = function (d) { var nx = list[(at + d + list.length) % list.length]; needsShownId = nx.id; select(nx.id); };
-    var nav = list.length < 2 ? null : el('span', { class: 'needs-nav', 'aria-label': 'Question ' + (at + 1) + ' of ' + list.length }, [
-      el('button', { type: 'button', 'aria-label': 'Previous', title: 'Previous', onclick: function () { go(-1); } }, [svgIcon('M15 6l-6 6 6 6')]),
-      el('span', { class: 'pos', text: (at + 1) + ' of ' + list.length }),
-      el('button', { type: 'button', 'aria-label': 'Next (N)', title: 'Next (N)', onclick: function () { go(1); } }, [svgIcon('M9 6l6 6-6 6')])
-    ]);
-    var meta = [item.kind === 'track' ? item.relPath.split('/').slice(-2).join(' / ') : item.name, v.minutes ? Math.round(v.minutes) + ' min' : ''].filter(Boolean).join(' · ');
-    var changed = needsShownId !== item.id || box.hidden;
-    box.replaceChildren(thumb, el('div', { class: 'needs-body' }, [el('div', { class: 'needs-q', text: q.title }), el('div', { class: 'needs-text', text: q.text }),
-      el('div', { class: 'needs-foot' }, [el('span', { class: 'needs-file', text: meta, title: item.relPath }), nav].filter(Boolean))]), actions);
-    paint();
-    // The likeliest answers from the show's own episode list, as one-key answers too.
-    if (q.picks && current(v) && !v.split) {
-      listFor(current(v)).then(function (eps) {
-        if (needsShownId !== item.id) return;
-        var picks = quickPicks(v, episodeRows(v, item), eps).slice(0, Math.max(0, 4 - answers.filter(function (a) { return !a.link; }).length));
-        picks.forEach(function (p) { answers.splice(answers.length - (answers.length && answers[answers.length - 1].link ? 1 : 0), 0, { label: p.label, hint: p.hint, run: function () { usePickEntries(item, p); } }); });
-        if (picks.length) paint();
-      }, function () {});
-    }
-    var wasHidden = box.hidden;
-    box.hidden = false;
-    needsShownId = item.id;
-    if (wasHidden) move(box, [{ opacity: 0, transform: 'translateY(-6px) scale(0.99)' }, { opacity: 1, transform: 'none' }], { duration: 340, easing: EASE_OUT });
-    else if (changed) [].slice.call(box.children, 1).forEach(function (n, i) { move(n, [{ opacity: 0, transform: 'translateX(14px)' }, { opacity: 1, transform: 'none' }], { duration: 300, delay: i * 30, easing: EASE_OUT, fill: 'backwards' }); });
-  }
-  function answerNeeds(k) {
-    var a = needsAnswers[k];
-    if (!a || $('needs').hidden) return false;
-    a.run();
-    return true;
-  }
+  // ---------- Needs you: the one thing to settle (js/needsui.js) ----------
+  var needsUi = window.ShelfNeeds({
+    $: $, EASE_IN: EASE_IN, EASE_OUT: EASE_OUT, P: P, canLook: canLook, choose: choose, current: current,
+    displayOrder: displayOrder, el: el, epCode: epCode, itemById: itemById, listFor: listFor, move: move, music: music,
+    needsReview: needsReview, openDrawer: openDrawer, pad2: pad2, retryFailed: retryFailed, review: review,
+    rowParts: rowParts, select: select, settings: settings, svgIcon: svgIcon, targetsOf: targetsOf, videoOf: videoOf,
+    get items() { return items; }, get selectedId() { return selectedId; }, get dupeIds() { return dupeIds; },
+    get scanning() { return scanning; }, get episodeUi() { return episodeUi; }, get fixUi() { return fixUi; },
+    get settingsUi() { return settingsUi; }
+  });
 
   // ---------- Details: a drawer that slides in over the files ----------
   var drawerOpen = false;
@@ -1416,7 +1102,7 @@
     var errBox = $('inspError');
     var src1 = linkedVideo(item) || item;
     // Episode questions are explained in the episode card; don't say them twice.
-    errBox.hidden = !item.error || !!src1.split || !!(src1.episode && (src1.episode.needsSplit || item.epBlock)) || item.status === 'done' || !!(item.kind === 'episode' && current(item) && issueFor(item));
+    errBox.hidden = !item.error || !!src1.split || !!(src1.episode && (src1.episode.needsSplit || item.epBlock)) || item.status === 'done' || !!(item.kind === 'episode' && current(item) && episodeUi.issueFor(item));
     errBox.textContent = item.error;
     if (item.status === 'error' && !item.needsKey) {
       errBox.appendChild(document.createTextNode(' '));
@@ -1424,7 +1110,7 @@
     }
     if (item.needsKey) {
       errBox.appendChild(document.createTextNode(' '));
-      errBox.appendChild(el('button', { type: 'button', class: 'link-btn', style: 'padding:0', text: 'Add a Key…', onclick: function () { openSettings('keys', 'keyInput'); } }));
+      errBox.appendChild(el('button', { type: 'button', class: 'link-btn', style: 'padding:0', text: 'Add a Key…', onclick: function () { settingsUi.openSettings('keys', 'keyInput'); } }));
     }
 
     var note = $('inspNote');
@@ -1438,7 +1124,7 @@
     var src0 = linkedVideo(item) || item;
     if (showEp) {
       var list0 = $('inspEpList'); list0.textContent = '';
-      var rowsEp = episodeRows(src0, item);
+      var rowsEp = episodeUi.episodeRows(src0, item);
       var how = src0.split ? 'split' : src0.episode ? src0.episode.how : '';
       var sure = !item.epBlock && (item.status === 'matched' || item.confirmed);
       var many = rowsEp.length > 1 || !!src0.split;
@@ -1447,8 +1133,8 @@
       rowsEp.forEach(function (e, i) {
         var thumb = null;
         if (e.card != null && src0.fullPath) {
-          thumb = el('button', { type: 'button', class: 'ep-thumb', title: 'The title card Shelf read (' + fmtClock(e.card) + '). Click to inspect it.', onclick: function () { openEditor(item); } });
-          cardFrame(src0, e.card, 240).then(function (url) { if (url) thumb.appendChild(el('img', { src: url, alt: 'Title card' })); });
+          thumb = el('button', { type: 'button', class: 'ep-thumb', title: 'The title card Shelf read (' + fmtClock(e.card) + '). Click to inspect it.', onclick: function () { fixUi.openEditor(item); } });
+          episodeUi.cardFrame(src0, e.card, 240).then(function (url) { if (url) thumb.appendChild(el('img', { src: url, alt: 'Title card' })); });
         }
         var row = el('div', { class: 'ep-card-row' + (thumb ? ' has-thumb' : ''), 'data-part': src0.split || rowsEp.length > 1 ? i % 2 : '' }, [
           thumb,
@@ -1456,8 +1142,8 @@
             el('span', { class: 'ep-card-code', text: 'S' + pad2(e.season) + 'E' + pad2(e.number) }),
             el('span', { class: 'ep-card-name', text: e.name || '(no title listed)', title: e.name || '' })
           ]),
-          src0.split ? null : el('button', { type: 'button', class: 'ep-change', 'data-opens-browser': '1', id: i === 0 ? 'changeEp' : null, text: 'Change…', title: 'Pick a different episode from the show’s list', onclick: function (ev) { changeEntry(src0, i, ev.currentTarget); } }),
-          !src0.split && rowsEp.length > 1 ? el('button', { type: 'button', class: 'ep-remove', 'aria-label': 'Remove ' + (e.name || 'this episode'), title: 'Not in this file: remove it', text: '✕', onclick: function () { removeEntry(src0, i); } }) : null
+          src0.split ? null : el('button', { type: 'button', class: 'ep-change', 'data-opens-browser': '1', id: i === 0 ? 'changeEp' : null, text: 'Change…', title: 'Pick a different episode from the show’s list', onclick: function (ev) { fixUi.changeEntry(src0, i, ev.currentTarget); } }),
+          !src0.split && rowsEp.length > 1 ? el('button', { type: 'button', class: 'ep-remove', 'aria-label': 'Remove ' + (e.name || 'this episode'), title: 'Not in this file: remove it', text: '✕', onclick: function () { fixUi.removeEntry(src0, i); } }) : null
         ]);
         list0.appendChild(row);
       });
@@ -1472,9 +1158,9 @@
         halfhour: 'From the half-hour number in the file name' + (src0.minutes ? ' and the video’s length.' : '.'),
         number: 'From the episode number in the file name.'
       }[how] || 'From the file name.';
-      var iss = issueFor(item);
+      var iss = episodeUi.issueFor(item);
       var scanMissed = cardScanMissed(src0);
-      paintQuickPicks(item, src0, rowsEp);
+      fixUi.paintQuickPicks(item, src0, rowsEp);
       $('inspEpWhy').textContent = scanMissed
         ? (how === 'title' ? why + ' Read Title Cards couldn’t find a readable title card or match dialogue here.'
           : how === 'half' ? 'No title card in this video. The file next to it has it, and only part of the episode: this is most likely the other half.'
@@ -1489,15 +1175,15 @@
       $('checkEps').textContent = src0.split ? 'Edit Split…' : 'Inspect…';
       $('checkEps').disabled = scanning;
       $('clearSplit').hidden = !src0.split;
-      var canSplit = splittable(item);
+      var canSplit = fixUi.splittable(item);
       $('splitRow').hidden = !canSplit;
       if (canSplit) { $('splitNow').textContent = 'Split into ' + rowsEp.length + ' Files'; $('splitNow').disabled = scanning; }
       // Deep Scan: always there for a TV video (you decide when it's worth it).
-      $('deepScan').hidden = !canDeep(item);
+      $('deepScan').hidden = !episodeUi.canDeep(item);
       $('deepScan').disabled = scanning || item.status === 'done';
     }
     // The problem card.
-    var iss1 = showEp ? issueFor(item) : null, issBox = $('inspIssue');
+    var iss1 = showEp ? episodeUi.issueFor(item) : null, issBox = $('inspIssue');
     if (dupeIds[item.id]) {
       var twin = items.filter(function (o) { return o !== item && dupeIds[o.id] && targetsOf(o).some(function (k) { return targetsOf(item).indexOf(k) >= 0; }); })[0];
       iss1 = { kind: 'same', title: 'Two files would get this name',
@@ -1525,7 +1211,7 @@
     }
     var src = linkedVideo(item) || item;
     if (src.minutes) fact('Length', Math.round(src.minutes) + ' min');
-    if (src.plexSays) fact('In Plex', 'Shown as ' + plexSaysCode(src) + (src.plexSays.title ? ' “' + src.plexSays.title + '”' : '') + (src.plexFixed ? ' (order changed)' : ''));
+    if (src.plexSays) fact('In Plex', 'Shown as ' + episodeUi.plexSaysCode(src) + (src.plexSays.title ? ' “' + src.plexSays.title + '”' : '') + (src.plexFixed ? ' (order changed)' : ''));
     if (src.cards) {
       var ep1 = src.episode;
       var readNames = ep1 && ep1.how === 'card' ? (ep1.entries && ep1.entries.length ? ep1.entries.filter(function (e) { return e.card != null; }).map(function (e) { return e.name; }).join(', ') || ep1.name : ep1.name) : '';
@@ -1584,7 +1270,7 @@
       ? '🔉 The loud start (' + fmtClock(lq.start) + '–' + fmtClock(lq.end) + ') will be turned down ' + Math.abs(lq.gain) + ' dB to match the show.'
       : '🔊 Loud start at ' + fmtClock(lq.start) + '–' + fmtClock(lq.end) + ' (' + Math.round(lq.loud - lq.body) + ' dB louder than the show). ' + (settings.mode === 'link' ? 'Not turned down with Hard Link.' : 'Turn on “Turn down the loud start” in Rename Now to fix it.');
 
-    renderSound(item);
+    episodeUi.renderSound(item);
 
     $('searchKind').value = item.kind;
     var si = $('searchInput');
@@ -1639,7 +1325,7 @@
   var lastReady = -1;
   function render() {
     refreshDupes();
-    wantSound(items);
+    episodeUi.wantSound(items);
     var has = items.length > 0;
     $('dropZone').hidden = has;
     $('listWrap').hidden = !has;
@@ -1681,7 +1367,7 @@
     document.querySelectorAll('#filterSeg button').forEach(function (b) { b.setAttribute('aria-pressed', b.dataset.filter === filter ? 'true' : 'false'); });
     paintDest();
 
-    if (has) { renderShows(); renderList(); renderNeeds(); renderInspector(); }
+    if (has) { renderShows(); renderList(); needsUi.renderNeeds(); renderInspector(); }
     else { drawerOpen = false; $('inspector').hidden = true; $('shows').hidden = true; $('needs').hidden = true; showFilter = 'all'; }
     if (window.ShelfSend) window.ShelfSend.paint();
   }
@@ -1699,7 +1385,7 @@
     else span.textContent = 'Choose your Plex library folder…';
     $('destBtn').classList.toggle('need', !onServer && !libPath);
   }
-  on('destBtn', 'click', function () { openSheet('rename'); });
+  on('destBtn', 'click', function () { renameUi.openSheet('rename'); });
 
   var rowCache = {};
   function select(id) {
@@ -1714,7 +1400,7 @@
       var ins = $('inspector'); ins.classList.remove('is-swapping'); void ins.offsetWidth; ins.classList.add('is-swapping');
     }
     renderInspector();
-    renderNeeds();
+    needsUi.renderNeeds();
     if (now && now.scrollIntoView) now.scrollIntoView({ block: 'nearest' });
   }
 
@@ -1734,171 +1420,13 @@
     addFiles(list);
   });
 
-  // ---------- Sheets ----------
-  function openSheet(name) {
-    var d = $(name + 'Sheet');
-    if (name === 'rename') prepareRename();
-    if (name === 'settings') {
-      $('keyInput').value = settings.tmdbKey;
-      $('optIds').checked = settings.movieIds;
-      $('optShowYear').checked = settings.showYear;
-      $('acoustInput').value = settings.acoustKey || '';
-      $('optCover').value = settings.musicCover; $('optShrinkFormat').value = settings.musicShrinkFormat; $('optMusicYear').checked = settings.musicYear !== false; $('optGenres').checked = !!settings.musicGenres;
-      $('optQuality').checked = settings.quality;
-      $('optShowIds').checked = settings.showIds;
-      $('optAutoSplit').checked = settings.autoSplit !== false;
-      $('optSplitEvery').checked = !!settings.splitEvery;
-      $('optAudioLang').value = settings.audioLang; $('optAudioRule').value = settings.audioRule;
-      $('optAutoDeep').checked = settings.autoDeep !== false;
-      $('optOrder').value = settings.order;
-      $('tvdbInput').value = settings.tvdbKey;
-      $('tvdbPinInput').value = settings.tvdbPin;
-      syncOrderHelp();
-      $('optPosters').checked = settings.posters;
-      syncGpu();
-      $('keyStatus').textContent = 'Only ever sent to TMDB.';
-      $('setSearch').value = ''; findSetting('');
-      showSetPage(setPage);
-      syncKeyStates(); syncNames(); syncIconPicker();
-    }
-    if (d.showModal) d.showModal(); else d.setAttribute('open', '');
-  }
-
-  var MODE_HELP = {
-    move: 'Originals move into your library.',
-    copy: 'Originals stay where they are; copies go into your library.',
-    link: 'No extra disk space. Great for files you keep seeding. Library must be on the same drive.'
-  };
-
-  function readyItems() { return items.filter(isReady); }
-
-  // Undo covers the last rename here or on your Plex server.
-  function canUndoAny() {
-    return Promise.all([native.canUndo(), native.plexLibraryCanUndo ? native.plexLibraryCanUndo() : false]).then(function (a) { return a[0] || a[1]; });
-  }
-
-  function prepareRename() {
-    refreshDupes();
-    var r = readyItems();
-    var movies = r.filter(function (i) { return i.kind === 'movie'; }).length;
-    var songs = r.filter(function (i) { return i.kind === 'track'; }).length;
-    var eps = r.length - movies - songs;
-    var waiting = items.filter(needsReview).length;
-    $('renameTitle').textContent = 'Rename ' + r.length + ' file' + (r.length === 1 ? '' : 's') + '?';
-    $('renameSummary').textContent =
-      [movies ? movies + ' movie file' + (movies === 1 ? '' : 's') : '', eps ? eps + ' TV file' + (eps === 1 ? '' : 's') : '', songs ? songs + ' music file' + (songs === 1 ? '' : 's') : ''].filter(Boolean).join(', ').replace(/, ([^,]*)$/, ' and $1') +
-      ' will get Plex names.' + (waiting ? ' ' + waiting + ' still need' + (waiting === 1 ? 's' : '') + ' a look and will be left alone.' : '') +
-      (function () {
-        var sp = r.filter(function (i) { return i.split; }); // videos only (subtitles follow along)
-        if (!sp.length) return '';
-        var pieces = sp.reduce(function (t, i) { return t + i.split.pieces.length; }, 0);
-        var subsOfSplit = items.filter(function (i) { return i.parsed.isSubtitle && i.linkTo && linkedVideo(i) && linkedVideo(i).split && isReady(linkedVideo(i)); });
-        var cut = subsOfSplit.filter(isReady).length, left = subsOfSplit.length - cut;
-        return ' ' + sp.length + ' video' + (sp.length === 1 ? '' : 's') + ' will be split into ' + pieces + ' files (no re-encoding; originals are kept).' +
-          (cut ? ' ' + cut + ' subtitle file' + (cut === 1 ? '' : 's') + ' will be split to match.' : '') +
-          (left ? ' ' + left + ' picture subtitle' + (left === 1 ? '' : 's') + ' (IDX/SUB) can’t be split and will be left alone.' : '');
-      })();
-    syncMode();
-    var onServer = r.filter(function (i) { return i.remote; }).length, local = r.length - onServer;
-    if (onServer) {
-      var cutThere = r.filter(function (i) { return i.remote && i.split; }).length;
-      $('renameSummary').textContent += ' ' + onServer + ' file' + (onServer === 1 ? ' is' : 's are') + ' on your Plex server and will be renamed there, then Plex rescans.' +
-        (cutThere ? ' ' + cutThere + ' of them will be split there: each is read over SSH, cut on this PC (no re-encoding), and its pieces sent back and checked. The originals are kept on the server.' : ' Nothing is copied.');
-    }
-    // Videos with a loud start (a channel's logo): turned down, unless you say not to.
-    var qs = r.filter(function (i) { return i.loudStart && !i.remote && i.fullPath; });
-    $('renameQuietRow').hidden = !qs.length || settings.mode === 'link';
-    if (qs.length) {
-      $('renameQuiet').checked = settings.quietStarts !== false;
-      $('renameQuietLabel').textContent = 'Turn down the loud start of ' + qs.length + ' video' + (qs.length === 1 ? '' : 's');
-      $('renameQuietHelp').textContent = 'A logo before the episode much louder than the show (like Nickelodeon’s) is brought down to the show’s level. Only the sound changes. ' +
-        (settings.mode === 'move' ? 'The originals go to the Recycle Bin.' : 'Your originals stay as they are.');
-    }
-    // Videos whose sound tracks change (your language first, others removed, one added).
-    var sn = r.filter(function (i) { return soundPlanFor(i); });
-    $('renameSoundRow').hidden = !sn.length;
-    if (sn.length) {
-      $('renameSound').checked = settings.soundOn !== false;
-      var only = settings.audioRule === 'only', ln = langLabel(settings.audioLang);
-      var mine = sn.filter(function (i) { return i.soundPick; }).length;
-      $('renameSoundLabel').textContent = mine === sn.length ? 'Change the sound tracks you picked (' + sn.length + ' video' + (sn.length === 1 ? ')' : 's)')
-        : (only ? 'Keep only ' + ln + ' sound' : ln + ' sound plays first') + ' in ' + sn.length + ' video' + (sn.length === 1 ? '' : 's');
-      $('renameSoundHelp').textContent = 'A new copy with the sound tracks changed: nothing is re-encoded, so it’s quick and loses nothing. ' +
-        (settings.mode === 'move' ? 'The originals go to the Recycle Bin.' : 'Your originals stay as they are.');
-    }
-    // Lossless songs: offer to make them smaller, with what it saves.
-    var sh = music.shrinkable(r);
-    $('renameShrinkRow').hidden = !sh.count;
-    if (sh.count) {
-      var fmt = settings.musicShrinkFormat === 'opus' ? 'Opus' : 'Ogg Vorbis';
-      $('renameShrink').checked = !!settings.musicShrink;
-      $('renameShrinkLabel').textContent = 'Make ' + sh.count + ' lossless song' + (sh.count === 1 ? '' : 's') + ' smaller (' + fmt + ')';
-      $('renameShrinkHelp').textContent = 'About ' + fmtSize(sh.before) + ' → ' + fmtSize(sh.after) + '. Sounds the same. ' + (settings.mode === 'move' ? 'The originals go to the Recycle Bin.' : 'Your originals stay as they are.');
-    }
-    // Videos: offer to make them smaller, with the choices (quality, format, size, file type) under the switch.
-    var vs = r.filter(canShrinkVideo);
-    $('renameSmallerRow').hidden = !vs.length || settings.mode === 'link';
-    $('renameSmallerOpts').hidden = $('renameSmallerRow').hidden || !settings.videoSmaller;
-    if (vs.length) {
-      $('renameSmaller').checked = !!settings.videoSmaller;
-      $('smQuality').value = settings.smallerLevel; $('smCodec').value = settings.smallerCodec;
-      $('smHeight').value = String(settings.smallerHeight); $('smContainer').value = settings.smallerContainer;
-      var bytes = vs.reduce(function (t, i) { return t + (i.size || 0); }, 0);
-      $('renameSmallerLabel').textContent = 'Make ' + vs.length + ' video' + (vs.length === 1 ? '' : 's') + ' smaller';
-      $('renameSmallerHelp').textContent = (bytes ? fmtSize(bytes) + ' now. ' : '') + 'Re-made at the quality you pick (measured on moments of each video first), checked, and kept only if it comes out smaller. ' +
-        (settings.mode === 'move' ? 'The originals go to the Recycle Bin.' : 'Your originals stay as they are.');
-      smallerNote();
-    }
-    native.getLibrary().then(function (lib) { $('libPath').textContent = lib || (local ? 'Not chosen yet' : 'Not needed for files on your server'); $('libPath').classList.toggle('is-empty', !lib); $('openLib').hidden = !lib; $('renameNow').disabled = !r.length || (!lib && local > 0); });
-    canUndoAny().then(function (yes) { $('undoNow').hidden = !yes; });
-    $('renameNow').textContent = 'Rename ' + r.length + ' Now';
-    if (window.ShelfSend) {
-      $('renameSend').checked = window.ShelfSend.autoSend();
-      $('renameSendHelp').textContent = window.ShelfSend.ready() ? 'Straight to your server, checked, in the right folders' : 'Finish setting up your Plex server first (pick its folders)';
-      $('renameSend').disabled = !window.ShelfSend.ready();
-    }
-  }
-
-  // Videos Rename Now can make smaller: on this PC, not split, not hard-linked.
-  function canShrinkVideo(i) { return !!(i.fullPath && !i.remote && i.parsed && i.parsed.isVideo && !splitOf(i)); }
-  function smallerFor(i) {
-    return settings.videoSmaller && settings.mode !== 'link' && canShrinkVideo(i)
-      ? { codec: settings.smallerCodec, level: settings.smallerLevel, height: Number(settings.smallerHeight) || 0, container: settings.smallerContainer } : null;
-  }
-  // What the choices mean on this PC: how long it takes, and AV1 only on cards that can make it.
-  var smEnc = null;
-  function smallerNote() {
-    var paint = function (e) {
-      if (e) smEnc = e;
-      var known = smEnc || {};
-      var av1 = $('smCodec').querySelector('option[value=av1]');
-      av1.disabled = !known.av1; av1.textContent = known.av1 ? 'AV1' : 'AV1 (needs an RTX 40-series card)';
-      if (smEnc && !known.av1 && settings.smallerCodec === 'av1') { settings.smallerCodec = 'hevc'; save('smallerCodec', 'hevc'); $('smCodec').value = 'hevc'; }
-      var gpu = !!known[settings.smallerCodec];
-      var bits = [];
-      if (smEnc) bits.push(gpu ? 'Made on your graphics card' + (known.gpu ? ' (' + known.gpu + ')' : '') + ': about a minute or two per episode.' : 'No graphics card here can make this, so the processor does: slow (about as long as each video plays, or longer).');
-      if (settings.smallerCodec === 'h264') bits.push('H.264 plays everywhere but needs more space than HEVC for the same look.');
-      if (settings.smallerCodec === 'av1') bits.push('AV1 is the smallest, but older TVs and phones make Plex convert it as it plays.');
-      if (Number(settings.smallerHeight)) bits.push('Only videos bigger than ' + settings.smallerHeight + 'p are made smaller in size; the rest keep theirs.');
-      $('smNote').textContent = bits.join(' ');
-    };
-    paint(null);
-    if (!smEnc) native.vcEncoders().then(paint).catch(function () {});
-  }
-  function smallerWords(item, r) {
-    var w = [];
-    if (r.smaller) w.push('Made smaller: ' + fmtSize(r.smaller.before) + ' → ' + fmtSize(r.smaller.after) + ' (' + Math.round((1 - r.smaller.after / r.smaller.before) * 100) + '% less).');
-    else w.push('Not made smaller: it was already about as small as it can be at that quality, so it went in as it was.');
-    if (r.quieted) w.push('Its loud start was turned down ' + Math.abs(r.quieted) + ' dB.');
-    if (r.retracked) w.push(soundWords(item, soundFor(item)) + '.');
-    if (r.trashed) w.push('The original is in the Recycle Bin.');
-    return w.join(' ');
-  }
-
-  function syncMode() {
-    document.querySelectorAll('#modeSeg button').forEach(function (b) { b.setAttribute('aria-pressed', b.dataset.mode === settings.mode ? 'true' : 'false'); });
-    $('modeHelp').textContent = MODE_HELP[settings.mode];
-  }
+  // ---------- Rename Now: what it will do, and its choices (js/renameui.js) ----------
+  var renameUi = window.ShelfRename({
+    $: $, fmtSize: fmtSize, isReady: isReady, linkedVideo: linkedVideo, music: music, native: native,
+    needsReview: needsReview, refreshDupes: refreshDupes, save: save, settings: settings, splitOf: splitOf,
+    syncGpu: syncGpu, syncOrderHelp: syncOrderHelp, get items() { return items; }, get episodeUi() { return episodeUi; },
+    get settingsUi() { return settingsUi; }
+  });
 
   // ---------- Events ----------
   function on(id, ev, fn) { $(id).addEventListener(ev, fn); }
@@ -1910,10 +1438,10 @@
   on('chooseFolder', 'click', pickFolder);
   {
     on('pickLib', 'click', function () {
-      native.pickLibrary().then(function (lib) { if (lib) { $('libPath').textContent = lib; $('libPath').classList.remove('is-empty'); $('openLib').hidden = false; $('renameNow').disabled = !readyItems().length; libPath = lib; paintDest(); } });
+      native.pickLibrary().then(function (lib) { if (lib) { $('libPath').textContent = lib; $('libPath').classList.remove('is-empty'); $('openLib').hidden = false; $('renameNow').disabled = !renameUi.readyItems().length; libPath = lib; paintDest(); } });
     });
     on('renameNow', 'click', function () {
-      var ready = readyItems();
+      var ready = renameUi.readyItems();
       var real = ready.filter(function (i) { return i.fullPath && !i.remote; });
       var onServer = ready.filter(function (i) { return i.remote; });
       if (!real.length && !onServer.length) { toast('Sample files are just examples. Choose your own files to rename them.'); return; }
@@ -1922,7 +1450,7 @@
         sbtn.disabled = true; sbtn.textContent = 'Renaming on your server…';
         renameOnServer(onServer).then(function () {
           if (real.length) return;
-          $('renameSheet').close(); sbtn.disabled = false; prepareRename();
+          $('renameSheet').close(); sbtn.disabled = false; renameUi.prepareRename();
         });
         if (!real.length) return;
       }
@@ -1938,9 +1466,9 @@
         var p = plexFor(i), op = { source: i.fullPath, folder: p.folder, file: p.file };
         if (i.kind === 'track') { var mx = music.renameExtra(i); if (mx) op.music = mx; } // its new tags and cover
         if (quietFor(i)) op.quiet = quietFor(i); // its loud start turned down
-        if (soundFor(i)) op.tracks = soundFor(i); // its sound tracks changed
-        if (smallerFor(i)) { // made smaller: an .mp4 stays .mp4, anything else becomes .mkv
-          op.smaller = smallerFor(i);
+        if (episodeUi.soundFor(i)) op.tracks = episodeUi.soundFor(i); // its sound tracks changed
+        if (renameUi.smallerFor(i)) { // made smaller: an .mp4 stays .mp4, anything else becomes .mkv
+          op.smaller = renameUi.smallerFor(i);
           var ext = op.smaller.container || (/\.mp4$/i.test(i.fullPath) ? 'mp4' : 'mkv');
           op.file = op.file.replace(/\.[^.]+$/, '.' + ext);
         }
@@ -1949,7 +1477,8 @@
       var btn = $('renameNow');
       btn.disabled = true;
       var stop = native.onProgress(function (p) {
-        btn.textContent = p.smaller != null ? 'Making ' + (p.done + 1) + ' of ' + p.total + ' smaller: ' + Math.round(p.smaller * 100) + '%…' : 'Renaming ' + p.done + ' of ' + p.total + '…';
+        btn.textContent = p.smaller != null ? 'Making ' + (p.done + 1) + ' of ' + p.total + ' smaller: ' + Math.round(p.smaller * 100) + '%…'
+          : p.copying != null ? 'Copying ' + (p.done + 1) + ' of ' + p.total + ': ' + Math.round(p.copying * 100) + '%…' : 'Renaming ' + p.done + ' of ' + p.total + '…';
       });
       var sendAfter = !$('renameSendRow').hidden && $('renameSend').checked && window.ShelfSend && window.ShelfSend.ready();
       native.rename(ops, settings.mode).then(function (results) {
@@ -1959,19 +1488,19 @@
           if (!item) return;
           if (r.ok && r.to) item.batch = r.batch || null; // which Rename Now this was, for Undo
           if (r.ok && r.split) { ok++; item._justDone = true; item.status = 'done'; item.error = (r.subtitle ? 'Subtitles split into ' + r.pieces.length + ' file' + (r.pieces.length === 1 ? '' : 's') + ' to match the video.' : 'Split into ' + r.pieces.length + ' files.') + (r.quieted ? ' Its loud start was turned down ' + Math.abs(r.quieted) + ' dB.' : '') + ' Your original was kept where it was.'; item.newPath = r.to; item.sendPaths = r.pieces.slice(); item.sendState = ''; newPaths = newPaths.concat(r.pieces); }
-          else if (r.ok && r.to) { ok++; item._justDone = true; item.status = 'done'; item.error = r.note || ((r.smaller || r.notSmaller) ? smallerWords(item, r) : r.quieted || r.retracked ? [r.quieted ? 'Its loud start was turned down ' + Math.abs(r.quieted) + ' dB.' : '', r.retracked ? soundWords(item, soundFor(item)) + '.' : '', r.trashed ? 'The original is in the Recycle Bin.' : ''].filter(Boolean).join(' ') : r.converted ? 'Made smaller (' + (r.converted === 'opus' ? 'Opus' : 'Ogg Vorbis') + ').' + (r.trashed ? ' The original is in the Recycle Bin.' : '') : ''); item.trashedOriginal = !!r.trashed; item.origPath = item.fullPath; if (settings.mode === 'move') item.fullPath = r.to; item.newPath = r.to; item.sendPaths = [r.to]; item.sendState = ''; newPaths.push(r.to); }
+          else if (r.ok && r.to) { ok++; item._justDone = true; item.status = 'done'; item.error = r.note || ((r.smaller || r.notSmaller) ? renameUi.smallerWords(item, r) : r.quieted || r.retracked ? [r.quieted ? 'Its loud start was turned down ' + Math.abs(r.quieted) + ' dB.' : '', r.retracked ? episodeUi.soundWords(item, episodeUi.soundFor(item)) + '.' : '', r.trashed ? 'The original is in the Recycle Bin.' : ''].filter(Boolean).join(' ') : r.converted ? 'Made smaller (' + (r.converted === 'opus' ? 'Opus' : 'Ogg Vorbis') + ').' + (r.trashed ? ' The original is in the Recycle Bin.' : '') : ''); item.trashedOriginal = !!r.trashed; item.origPath = item.fullPath; if (settings.mode === 'move') item.fullPath = r.to; item.newPath = r.to; item.sendPaths = [r.to]; item.sendState = ''; newPaths.push(r.to); }
           else if (r.ok || r.skipped) { skipped++; item.error = r.skipped || ''; }
           else { failed++; item.error = 'Couldn’t rename: ' + r.error; }
         });
         $('renameSheet').close();
         $('undoBar').hidden = !ok;
-        if (ok) { lastOnServer = false; pushStep({ kind: 'rename' }); }
+        if (ok) { lastOnServer = false; undo.pushStep({ kind: 'rename' }); }
         render();
         toast('Renamed ' + ok + ' file' + (ok === 1 ? '' : 's') + (skipped ? ', skipped ' + skipped : '') + (failed ? ', ' + failed + ' failed (see details)' : '') + '.' + (sendAfter && newPaths.length ? ' Sending to Plex…' : ''));
         if (sendAfter && newPaths.length) window.ShelfSend.afterRename(newPaths);
       }).catch(function (err) {
-        toast(err.message || 'Renaming failed.');
-      }).then(function () { stop(); btn.disabled = false; prepareRename(); });
+        toast(plainError(err, 'Renaming failed.'));
+      }).then(function () { stop(); btn.disabled = false; renameUi.prepareRename(); });
     });
     // Files on your Plex server: renamed there in one go, then Plex rescans.
     function renameOnServer(list) {
@@ -1999,10 +1528,10 @@
         });
         lastOnServer = ok > 0;
         $('undoBar').hidden = !ok;
-        if (ok) pushStep({ kind: 'rename' });
+        if (ok) undo.pushStep({ kind: 'rename' });
         render();
         toast('Renamed ' + ok + ' file' + (ok === 1 ? '' : 's') + ' on your Plex server' + (skipped ? ', skipped ' + skipped : '') + (failed ? ', ' + failed + ' failed (see details)' : '') + '.' + (subsLeft ? ' Left ' + subsLeft + ' subtitle file' + (subsLeft === 1 ? '' : 's') + ' of split videos as they were.' : '') + (res.rescanned ? ' Plex is rescanning.' : ''));
-      }, function (err) { toast(String(err.message || 'Renaming on the server failed.').replace(/^Error invoking remote method '[^']*':\s*(\w*Error:\s*)?(\[[A-Z_]+\]\s*)?/, '')); });
+      }, function (err) { toast(plainError(err, 'Renaming on the server failed.')); });
     }
     var lastOnServer = false;
     function undoLast() {
@@ -2017,7 +1546,7 @@
         $('renameSheet').close();
         toast('Put back ' + r.undone + ' file' + (r.undone === 1 ? '' : 's') + ' on your server' + (r.kept ? '. Left ' + r.kept + ' alone that had changed since.' : '.'));
         render();
-      }, function (err) { toast(err.message || 'Undo failed.'); });
+      }, function (err) { toast(plainError(err, 'Undo failed.')); });
     }
     function undoLocal() {
       native.undo().then(function (r) {
@@ -2034,7 +1563,14 @@
     }
     on('undoNow', 'click', undoLast);
     on('undoBar', 'click', undoLast);
-    canUndoAny().then(function (yes) { $('undoBar').hidden = !yes; });
+    renameUi.canUndoAny().then(function (yes) { $('undoBar').hidden = !yes; });
+    // Closed in the middle of a rename last time (a crash, a power cut): say where that left things.
+    if (native.recovered) native.recovered().then(function (r) {
+      if (!r.done && !r.left) return;
+      var many = function (n) { return n + ' file' + (n === 1 ? '' : 's'); };
+      toast('Shelf was closed in the middle of a rename. ' + (r.done ? many(r.done) + (r.done === 1 ? ' was' : ' were') + ' done, and Undo Rename can put ' + (r.done === 1 ? 'it' : 'them') + ' back. ' : '') +
+        (r.left ? many(r.left) + (r.left === 1 ? ' is' : ' are') + ' still where ' + (r.left === 1 ? 'it was: add it' : 'they were: add them') + ' again to finish.' : ''), 12000);
+    }, function () { /* only a note */ });
     on('openLib', 'click', function () { native.showLibrary(); });
   }
 
@@ -2051,145 +1587,60 @@
       v._frames = null;
     });
   }
-  on('clearBtn', 'click', function () { dropFrames(items); items = []; steps = []; music.clear(); showChoices = {}; selectedId = null; filter = 'all'; findText = ''; $('findInput').value = ''; drawerOpen = false; render(); });
-  on('renameBtn', 'click', function () { openSheet('rename'); });
-  // ---------- Undo (Ctrl+Z) ----------
-  // Newest first: files taken off the list, your picks (show, episodes, splits, checks, Inspect), and Rename Now
-  // (which the Undo button puts back, as before). Older renames come after, one Ctrl+Z each.
-  var steps = [];
-  // What your picks change on a file. (Shelf works the names out again from these.)
-  var PICKED = ['kind', 'choice', 'candidates', 'confirmed', 'handPicked', 'checked', 'status', 'error', 'showStatus', 'showError', 'showAmbiguous',
-    'manualEp', 'split', 'wantSplit', 'marks', 'linkTo', 'unlinked', 'needsKey', 'soundPick'];
-  function copyField(k, x) { return k === 'candidates' ? (x || []).slice() : x && typeof x === 'object' ? JSON.parse(JSON.stringify(x)) : x; }
-  function fieldsOf(i) { var o = {}; PICKED.forEach(function (k) { o[k] = copyField(k, i[k]); }); return o; }
-  function fieldsSig(f) { return JSON.stringify(PICKED.map(function (k) { return k === 'candidates' ? (f[k] || []).map(function (c) { return c && showIdKey(c); }) : f[k] === undefined ? null : f[k]; })); }
-  function snapList() {
-    var out = [];
-    items.forEach(function (i) { if (i.kind !== 'track' && i.status !== 'done') out.push({ item: i, f: fieldsOf(i) }); });
-    return { list: out, showChoices: Object.assign({}, showChoices) };
-  }
-  function pushStep(s) { s.at = Date.now(); steps.push(s); if (steps.length > 60) steps.shift(); }
-  // Before a change: remember how things were. (A run of the same change, like nudging a cut, is one step.)
-  function remember(label, tag) {
-    var top = steps[steps.length - 1];
-    if (tag && top && top.tag === tag && Date.now() - top.at < 5000) { top.at = Date.now(); return; }
-    pushStep({ kind: 'list', label: label, tag: tag, snap: snapList() });
-  }
-  function restoreList(step) {
-    var shows = {}, changed = 0;
-    var show = function (i) { var c = i.kind === 'episode' && current(i); if (c) shows[showIdKey(c)] = c; };
-    step.snap.list.forEach(function (r) {
-      var i = r.item;
-      if (items.indexOf(i) < 0 || i.status === 'done' || fieldsSig(fieldsOf(i)) === fieldsSig(r.f)) return;
-      show(i);
-      PICKED.forEach(function (k) { if (r.f[k] === undefined) delete i[k]; else i[k] = copyField(k, r.f[k]); });
-      i._cardsFor = null;
-      show(i);
-      changed++;
+  on('clearBtn', 'click', function () { dropFrames(items); items = []; undo.steps = []; music.clear(); showChoices = {}; selectedId = null; filter = 'all'; findText = ''; $('findInput').value = ''; drawerOpen = false; render(); });
+  on('renameBtn', 'click', function () { renameUi.openSheet('rename'); });
+  // ---------- Undo, Ctrl+Z (js/undoui.js) ----------
+  var undo = window.ShelfUndo({
+    $: $, closeDrawer: closeDrawer, current: current, displayOrder: displayOrder, dropFrames: dropFrames,
+    entrance: entrance, music: music, on: on, openSheet: renameUi.openSheet, render: render, resolveShow: resolveShow,
+    select: select, showIdKey: showIdKey, toast: toast, work: work, workErr: workErr, get items() { return items; },
+    get selectedId() { return selectedId; }, set selectedId(v) { selectedId = v; },
+    get filter() { return filter; }, set filter(v) { filter = v; },
+    get showChoices() { return showChoices; }, set showChoices(v) { showChoices = v; },
+    get findText() { return findText; }, set findText(v) { findText = v; }
+  });
+
+  // ---------- The Tools menu, and the ⚙ menu (settings, updates, privacy, about) ----------
+  function makeMenu(menu, btn) {
+    function menuItems() { return [].slice.call(menu.querySelectorAll('button')).filter(function (b) { return !b.hidden && !b.disabled; }); }
+    function open() {
+      var r = btn.getBoundingClientRect();
+      menu.style.top = Math.round(r.bottom + 6) + 'px';
+      menu.style.right = Math.max(8, Math.round(innerWidth - r.right)) + 'px';
+      menu.hidden = false;
+      btn.setAttribute('aria-expanded', 'true');
+      move(menu, [{ opacity: 0, transform: 'translateY(-6px) scale(0.97)' }, { opacity: 1, transform: 'none' }], { duration: 200, easing: EASE_OUT });
+      if (menuItems()[0]) menuItems()[0].focus();
+    }
+    function close(back) {
+      if (menu.hidden) return;
+      menu.hidden = true;
+      btn.setAttribute('aria-expanded', 'false');
+      if (back) btn.focus();
+    }
+    btn.addEventListener('click', function () { if (menu.hidden) open(); else close(); });
+    menu.addEventListener('click', function (e) { if (e.target.closest('button')) close(); });
+    menu.addEventListener('keydown', function (e) {
+      var its = menuItems(), at = its.indexOf(document.activeElement);
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); its[(at + (e.key === 'ArrowDown' ? 1 : -1) + its.length) % its.length].focus(); }
+      else if (e.key === 'Home' || e.key === 'End') { e.preventDefault(); its[e.key === 'Home' ? 0 : its.length - 1].focus(); }
+      else if (e.key === 'Tab') close();
     });
-    if (!changed) return false;
-    showChoices = Object.assign({}, step.snap.showChoices);
-    var list = Object.keys(shows).map(function (k) { return shows[k]; });
-    work('Putting it back…', function () { return Promise.all(list.map(resolveShow)); }).then(render, workErr);
-    render();
-    toast('Undone: ' + step.label + '.');
-    return true;
+    document.addEventListener('mousedown', function (e) { if (!menu.hidden && !menu.contains(e.target) && !btn.contains(e.target)) close(); });
+    window.addEventListener('resize', function () { close(); });
+    window.addEventListener('blur', function () { close(); });
+    return { isOpen: function () { return !menu.hidden; }, close: close };
   }
-  function putBack(step) {
-    if (items.indexOf(step.item) >= 0) return false;
-    items.splice(Math.min(step.idx, items.length), 0, step.item);
-    selectedId = step.item.id;
-    if (step.item.kind === 'track') music.changed(step.item);
-    render();
-    toast('Put “' + step.item.name + '” back on the list.');
-    return true;
-  }
-  function undoStep() {
-    while (steps.length) {
-      var s = steps.pop();
-      if (s.kind === 'remove') { if (putBack(s)) return true; }
-      else if (s.kind === 'rename') { if (!$('undoBar').hidden) { $('undoBar').click(); return true; } }
-      else if (restoreList(s)) return true;
-    }
-    if (!$('undoBar').hidden) { $('undoBar').click(); return true; }
-    return false;
-  }
-  // Taking a file off the list can be undone (Ctrl+Z): a stray Delete costs nothing.
-  on('removeBtn', 'click', function () {
-    var idx = items.findIndex(function (i) { return i.id === selectedId; });
-    if (idx < 0) return;
-    var gone = items.splice(idx, 1)[0];
-    dropFrames([gone]); // (its pictures are made again if it comes back)
-    pushStep({ kind: 'remove', item: gone, idx: idx });
-    if (gone.kind === 'track') music.changed(gone);
-    selectedId = items.length ? items[Math.min(idx, items.length - 1)].id : null;
-    render();
-    toast('Took “' + gone.name + '” off the list. Ctrl+Z puts it back.');
-  });
-
-  document.querySelectorAll('[data-open]').forEach(function (b) {
-    b.addEventListener('click', function () { openSheet(b.dataset.open); });
-  });
-  document.querySelectorAll('#filterSeg button').forEach(function (b) {
-    b.addEventListener('click', function () { if (filter === b.dataset.filter) return; filter = b.dataset.filter; render(); entrance(); });
-  });
-  // Find: narrows the list as you type (file name, show, episode title or code).
-  var findTimer = 0;
-  function setFind(text) {
-    text = text.trim().toLowerCase();
-    if (text === findText) return;
-    findText = text; render(); entrance();
-  }
-  on('findInput', 'input', function (e) { clearTimeout(findTimer); findTimer = setTimeout(function () { setFind(e.target.value); }, 110); });
-  on('findInput', 'keydown', function (e) {
-    if (e.key === 'Escape' && e.target.value) { e.preventDefault(); e.stopPropagation(); e.target.value = ''; setFind(''); }
-    else if (e.key === 'Enter' || e.key === 'ArrowDown') { // on to the files it found
-      e.preventDefault(); clearTimeout(findTimer); setFind(e.target.value);
-      var first = displayOrder()[0];
-      if (first) { select(first.id); $('list').focus({ preventScroll: true }); }
-    }
-  });
-  // Clicking the empty part of the list puts the details away.
-  on('list', 'click', function (e) { if (!e.target.closest('.row-item, button, a, input, select')) closeDrawer(); });
-
-  // ---------- The ⚙ menu: Settings, updates, privacy, about ----------
-  var menu = $('mainMenu'), menuBtn = $('menuBtn');
-  function menuItems() { return [].slice.call(menu.querySelectorAll('button')).filter(function (b) { return !b.hidden && !b.disabled; }); }
-  function openMenu() {
-    var r = menuBtn.getBoundingClientRect();
-    menu.style.top = Math.round(r.bottom + 6) + 'px';
-    menu.style.right = Math.max(8, Math.round(innerWidth - r.right)) + 'px';
-    menu.hidden = false;
-    menuBtn.setAttribute('aria-expanded', 'true');
-    move(menu, [{ opacity: 0, transform: 'translateY(-6px) scale(0.97)' }, { opacity: 1, transform: 'none' }], { duration: 200, easing: EASE_OUT });
-    if (menuItems()[0]) menuItems()[0].focus();
-  }
-  function closeMenu(back) {
-    if (menu.hidden) return;
-    menu.hidden = true;
-    menuBtn.setAttribute('aria-expanded', 'false');
-    if (back) menuBtn.focus();
-  }
-  on('menuBtn', 'click', function () { if (menu.hidden) openMenu(); else closeMenu(); });
-  menu.addEventListener('click', function (e) { if (e.target.closest('button')) closeMenu(); });
-  menu.addEventListener('keydown', function (e) {
-    var its = menuItems(), at = its.indexOf(document.activeElement);
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); its[(at + (e.key === 'ArrowDown' ? 1 : -1) + its.length) % its.length].focus(); }
-    else if (e.key === 'Home' || e.key === 'End') { e.preventDefault(); its[e.key === 'Home' ? 0 : its.length - 1].focus(); }
-    else if (e.key === 'Tab') closeMenu();
-  });
-  document.addEventListener('mousedown', function (e) { if (!menu.hidden && !menu.contains(e.target) && !menuBtn.contains(e.target)) closeMenu(); });
-  window.addEventListener('resize', function () { closeMenu(); });
-  window.addEventListener('blur', function () { closeMenu(); });
+  var menuBtn = $('menuBtn'), menus = [makeMenu($('mainMenu'), menuBtn), makeMenu($('toolsMenu'), $('toolsBtn'))];
   document.querySelectorAll('#modeSeg button').forEach(function (b) {
-    b.addEventListener('click', function () { settings.mode = b.dataset.mode; save('mode', settings.mode); if ($('renameSheet').open) prepareRename(); else syncMode(); });
+    b.addEventListener('click', function () { settings.mode = b.dataset.mode; save('mode', settings.mode); if ($('renameSheet').open) renameUi.prepareRename(); else renameUi.syncMode(); });
   });
   on('searchForm', 'submit', function (e) {
     e.preventDefault();
     var item = itemById(selectedId);
     var q = $('searchInput').value.trim();
     if (!item || !q) return;
-    remember('your search for “' + item.name + '”');
+    undo.remember('your search for “' + item.name + '”');
     item.kind = $('searchKind').value;
     item.needsKey = false;
     if (item.linkTo) { item.linkTo = null; item.unlinked = true; }
@@ -2255,8 +1706,8 @@
     saveKey('', 'acoustid'); $('acoustInput').value = ''; $('acoustStatus').textContent = 'Key removed from this computer.';
   });
   on('optShrinkFormat', 'change', function (e) { settings.musicShrinkFormat = e.target.value === 'opus' ? 'opus' : 'vorbis'; save('musicShrinkFormat', settings.musicShrinkFormat); render(); });
-  on('renameQuiet', 'change', function (e) { settings.quietStarts = e.target.checked; save('quietStarts', settings.quietStarts); prepareRename(); });
-  on('renameShrink', 'change', function (e) { settings.musicShrink = e.target.checked; save('musicShrink', settings.musicShrink); render(); prepareRename(); });
+  on('renameQuiet', 'change', function (e) { settings.quietStarts = e.target.checked; save('quietStarts', settings.quietStarts); renameUi.prepareRename(); });
+  on('renameShrink', 'change', function (e) { settings.musicShrink = e.target.checked; save('musicShrink', settings.musicShrink); render(); renameUi.prepareRename(); });
   on('optGenres', 'change', function (e) { settings.musicGenres = e.target.checked; save('musicGenres', settings.musicGenres); render(); });
   on('optQuality', 'change', function (e) { settings.quality = e.target.checked; save('quality', settings.quality); render(); });
   on('optShowIds', 'change', function (e) { settings.showIds = e.target.checked; save('showIds', settings.showIds); render(); });
@@ -2264,31 +1715,21 @@
   on('optSplitEvery', 'change', function (e) { settings.splitEvery = e.target.checked; save('splitEvery', settings.splitEvery); });
   on('optAudioLang', 'change', function (e) { settings.audioLang = e.target.value; save('audioLang', settings.audioLang); render(); });
   on('optAudioRule', 'change', function (e) { settings.audioRule = e.target.value; save('audioRule', settings.audioRule); render(); });
-  on('renameSmaller', 'change', function (e) { settings.videoSmaller = e.target.checked; save('videoSmaller', settings.videoSmaller); prepareRename(); });
+  on('renameSmaller', 'change', function (e) { settings.videoSmaller = e.target.checked; save('videoSmaller', settings.videoSmaller); renameUi.prepareRename(); });
   [['smQuality', 'smallerLevel', ['same', 'close', 'small'], 'close'], ['smCodec', 'smallerCodec', ['hevc', 'h264', 'av1'], 'hevc'],
     ['smHeight', 'smallerHeight', ['0', '2160', '1440', '1080', '720', '576', '480', '360'], '0'], ['smContainer', 'smallerContainer', ['', 'mkv', 'mp4'], '']].forEach(function (c) {
     on(c[0], 'change', function (e) {
       var v = c[2].indexOf(e.target.value) >= 0 ? e.target.value : c[3];
-      settings[c[1]] = c[1] === 'smallerHeight' ? Number(v) : v; save(c[1], settings[c[1]]); smallerNote();
+      settings[c[1]] = c[1] === 'smallerHeight' ? Number(v) : v; save(c[1], settings[c[1]]); renameUi.smallerNote();
     });
   });
-  on('renameSound', 'change', function (e) { settings.soundOn = e.target.checked; save('soundOn', settings.soundOn); prepareRename(); });
+  on('renameSound', 'change', function (e) { settings.soundOn = e.target.checked; save('soundOn', settings.soundOn); renameUi.prepareRename(); });
   on('optAutoDeep', 'change', function (e) { settings.autoDeep = e.target.checked; save('autoDeep', settings.autoDeep); });
 
   // ---------- Looking inside videos (only when you click, and Shelf's own prompt asks first) ----------
   var scanning = false;
   // Title cards can be read in videos on this PC, and in ones on your Plex server (Fix My Plex Library).
   function canLook(i) { return !!(i.fullPath || i.remote); }
-  function showFiles(item) {
-    var v = linkedVideo(item) || item;
-    var c = current(v);
-    if (!c) return [];
-    var id = showIdKey(c);
-    return items.filter(function (i) {
-      var cc = current(i);
-      return i.kind === 'episode' && !i.linkTo && canLook(i) && i.parsed.isVideo && cc && showIdKey(cc) === id && ['done', 'skipped'].indexOf(i.status) < 0;
-    });
-  }
   // Every TV video in the list that can still be renamed (what Read Title Cards reads).
   function tvVideos() { return items.filter(function (i) { return i.kind === 'episode' && !i.linkTo && canLook(i) && i.parsed.isVideo && current(i) && ['done', 'skipped'].indexOf(i.status) < 0; }); }
   var scanJob = null;
@@ -2312,95 +1753,10 @@
   }
   function itemByPath(p) { return items.filter(function (i) { return i.fullPath ? i.fullPath === p : i.remote === p; })[0] || null; }
 
-  // The live reader: a small card that shows the frame Shelf is reading and the titles it finds.
-  var reader = (function () {
-    var box = $('reader'), cv = [$('readerA'), $('readerB')], front = 0, holdUntil = 0, queued = null, timer = 0, outTimer = 0;
-    function clock(t) { t = Math.max(0, t || 0); var m = Math.floor(t / 60), sec = Math.floor(t % 60); return m + ':' + (sec < 10 ? '0' : '') + sec; }
-    function step(text) {
-      var n = $('readerStep');
-      if (n.textContent === text) return;
-      n.textContent = text; n.classList.remove('swap'); requestAnimationFrame(function () { requestAnimationFrame(function () { n.classList.add('swap'); }); });
-    }
-    function draw(p) {
-      if (!p.image) return;
-      var c = cv[1 - front];
-      if (c.width !== p.image.w || c.height !== p.image.h) { c.width = p.image.w; c.height = p.image.h; }
-      try { c.getContext('2d').putImageData(new ImageData(p.image.data, p.image.w, p.image.h), 0, 0); } catch (e) { return; }
-      c.classList.add('on'); cv[front].classList.remove('on'); front = 1 - front;
-      box.classList.add('has-frame', 'is-reading'); box.dataset.state = 'read';
-      $('readerTime').textContent = clock(p.t);
-      step('Reading the words at ' + clock(p.t) + '…');
-    }
-    function later(fn) { clearTimeout(timer); timer = setTimeout(fn, Math.max(0, holdUntil - Date.now())); }
-    return {
-      start: function (total, deep) {
-        clearTimeout(outTimer); box.hidden = false; box.classList.remove('is-out', 'has-frame', 'is-reading'); document.body.classList.add('has-reader');
-        box.dataset.state = 'seek'; front = 0; holdUntil = 0; queued = null;
-        cv.forEach(function (c) { c.classList.remove('on'); });
-        $('readerFound').replaceChildren(); $('readerFill').style.width = '0%'; $('readerTime').textContent = '';
-        $('readerTitle').textContent = deep ? 'Deep scan' : 'Reading title cards'; $('readerCount').textContent = deep ? 'a closer look' : total > 1 ? total + ' videos' : '';
-        box.classList.toggle('is-deep', !!deep);
-        $('readerFile').textContent = ''; $('readerStop').disabled = false; $('readerStop').hidden = false;
-        step('Waiting for your OK…');
-      },
-      file: function (name, index, total) {
-        var go = function () {
-          $('readerFile').textContent = name;
-          $('readerFound').replaceChildren(); // the titles found in this video
-          box.classList.remove('has-frame'); cv.forEach(function (c) { c.classList.remove('on'); });
-          $('readerCount').textContent = total > 1 ? 'Video ' + (index + 1) + ' of ' + total : '';
-          box.classList.remove('is-reading'); box.dataset.state = 'seek'; $('readerTime').textContent = '';
-          step('Finding the quiet, still moments…');
-        };
-        if (Date.now() < holdUntil) later(go); else go();
-      },
-      peek: function (p) {
-        if (Date.now() < holdUntil) { queued = p; later(function () { if (queued) { var q = queued; queued = null; draw(q); } }); return; }
-        draw(p);
-      },
-      listen: function () {
-        var go = function () {
-          box.classList.remove('has-frame', 'is-reading'); cv.forEach(function (c) { c.classList.remove('on'); });
-          box.dataset.state = 'listen'; $('readerTime').textContent = '';
-          step('No title card to read. Listening to the start…');
-        };
-        if (Date.now() < holdUntil) later(go); else go();
-      },
-      found: function (p) {
-        queued = null;
-        box.classList.remove('is-reading'); box.dataset.state = 'found';
-        $('readerTime').textContent = clock(p.t);
-        step(p.heard ? 'Recognised it from what’s said at ' + clock(p.t) : 'Found a title card at ' + clock(p.t));
-        var chips = $('readerFound');
-        chips.appendChild(el('span', { class: 'reader-chip', title: p.title }, [el('b', { text: '✓' }), p.title]));
-        while (chips.children.length > 4) chips.removeChild(chips.firstChild);
-        holdUntil = Date.now() + 1100; // let the find sink in before the next frame
-      },
-      missed: function (name) {
-        queued = null;
-        box.classList.remove('is-reading'); box.dataset.state = 'miss';
-        step('Couldn’t identify this video — keeping file name');
-        var chips = $('readerFound');
-        chips.appendChild(el('span', { class: 'reader-chip is-miss', title: 'No title card or matching dialogue found in ' + name }, [el('b', { text: '–' }), 'No card found']));
-        while (chips.children.length > 4) chips.removeChild(chips.firstChild);
-        holdUntil = Date.now() + 750;
-      },
-      progress: function (frac) { $('readerFill').style.width = Math.round(Math.max(0, Math.min(1, frac)) * 100) + '%'; },
-      stopping: function () { $('readerStop').disabled = true; step('Stopping after this video…'); },
-      end: function (text, title, count, holdMs) {
-        var finish = function () {
-          box.classList.remove('is-reading'); box.dataset.state = 'done';
-          $('readerTitle').textContent = title; $('readerCount').textContent = count;
-          $('readerStop').hidden = true;
-          $('readerFill').style.width = '100%'; step(text);
-          outTimer = setTimeout(function () { box.classList.add('is-out'); outTimer = setTimeout(function () { box.hidden = true; document.body.classList.remove('has-reader'); }, 340); }, holdMs || 2600);
-        };
-        clearTimeout(timer);
-        if (Date.now() < holdUntil) setTimeout(finish, holdUntil - Date.now()); else finish();
-      },
-      hide: function () { clearTimeout(timer); clearTimeout(outTimer); box.hidden = true; document.body.classList.remove('has-reader'); }
-    };
-  })();
+  // ---------- The live reader (js/readerui.js) ----------
+  var readerUi = window.ShelfReader({
+    $: $, el: el
+  });
 
   on('deepScan', 'click', function () { var item = itemById(selectedId); if (item) deepScan(item); });
   // Deep Scan: one video, much more thorough (for title cards the quick read missed).
@@ -2456,15 +1812,15 @@
     var ended, endedP = new Promise(function (res) { ended = res; });
     var stop = native.onCardProgress(function (p) {
       var it = p.path ? itemByPath(p.path) : null;
-      if (p.kind === 'queue') { p.paths.forEach(function (fp) { var q = itemByPath(fp); if (q) { q.scan = 'queued'; q.scanFrac = 0; } }); reader.start(p.total, deepNext); }
+      if (p.kind === 'queue') { p.paths.forEach(function (fp) { var q = itemByPath(fp); if (q) { q.scan = 'queued'; q.scanFrac = 0; } }); readerUi.reader.start(p.total, deepNext); }
       if (p.kind === 'start' && it) { it.scan = 'reading'; it.scanFrac = 0; }
-      if (p.kind === 'start') { reader.file(p.file || (it && it.name) || '', p.index, p.total); if (it) setTimeout(function () { followRow(it.id); }, 160); }
+      if (p.kind === 'start') { readerUi.reader.file(p.file || (it && it.name) || '', p.index, p.total); if (it) setTimeout(function () { followRow(it.id); }, 160); }
       if (p.kind === 'step' && it) it.scanFrac = p.frac;
-      if (p.kind === 'peek') { reader.peek(p); return; }
-      if (p.kind === 'found') { titlesFound++; if (p.path) foundPaths[p.path] = 1; reader.found(p); return; }
-      if (p.kind === 'listen') { reader.listen(p); return; }
+      if (p.kind === 'peek') { readerUi.reader.peek(p); return; }
+      if (p.kind === 'found') { titlesFound++; if (p.path) foundPaths[p.path] = 1; readerUi.reader.found(p); return; }
+      if (p.kind === 'listen') { readerUi.reader.listen(p); return; }
       if (p.kind === 'start' || p.kind === 'step') {
-        reader.progress((p.index + (p.kind === 'step' ? p.frac : 0)) / p.total);
+        readerUi.reader.progress((p.index + (p.kind === 'step' ? p.frac : 0)) / p.total);
         setScanStatus((deepNext ? 'Deep scan' : 'Reading') + ' ' + (p.index + 1) + ' of ' + p.total + '…');
       }
       if (p.kind === 'file' && it) {
@@ -2477,13 +1833,13 @@
         if (Array.isArray(r.notTitle) && current(it)) notTitles[showIdKey(current(it))] = r.notTitle.filter(function (w) { return typeof w === 'string'; }).slice(0, 200);
         // A video that couldn't be read is said at the end (before, it was passed over without a word).
         if (r.error) failed.push(it.name + ' (' + r.error + ')');
-        else if (r.texts && !p.stopped && p.path && !foundPaths[p.path]) { missedCount++; reader.missed(it.name); }
+        else if (r.texts && !p.stopped && p.path && !foundPaths[p.path]) { missedCount++; readerUi.reader.missed(it.name); }
         it.scan = p.stopped && !r.texts ? null : 'done'; it.scanFrac = 1;
         // Show this episode's answer straight away, then settle back to the normal tag.
         var cIt = current(it);
         (cIt ? resolveShow(cIt) : Promise.resolve()).then(function () {
           scheduleRender();
-          if ($('reviewSheet').open && rv.ids.indexOf(it.id) >= 0) renderReview(it.id);
+          if ($('reviewSheet').open && review.rv.ids.indexOf(it.id) >= 0) review.renderReview(it.id);
           setTimeout(function () { if (it.scan === 'done') { it.scan = null; scheduleRender(); } }, 1800);
         });
       }
@@ -2495,7 +1851,7 @@
         var summary = titlesFound
           ? ('Recognised ' + nTitles + (missedCount ? '. Couldn’t identify ' + missedCount + (missedCount === 1 ? ' video (marked “No card found”).' : ' videos (marked “No card found”).') : '. Check All shows what each was known by.'))
           : 'Couldn’t identify any episodes — marked “No card found” in the list. Shelf will go by file name, or click a row to Deep Scan or Inspect.';
-        reader.end(summary + notRead, p.stopped ? 'Stopped' : 'Finished reading', read + ' of ' + p.total + ' video' + (p.total === 1 ? '' : 's'), missedCount || !titlesFound ? 5500 : 2600);
+        readerUi.reader.end(summary + notRead, p.stopped ? 'Stopped' : 'Finished reading', read + ' of ' + p.total + ' video' + (p.total === 1 ? '' : 's'), missedCount || !titlesFound ? 5500 : 2600);
         ended();
       }
       scheduleRender();
@@ -2530,7 +1886,7 @@
       if (!res) return res;
       return Promise.race([endedP, new Promise(function (r) { setTimeout(r, 4000); })]).then(function () { return res; });
     }).then(function (res) {
-      if (!res) { wasStopped = true; reader.hide(); toast('Cancelled. No videos were read.'); return; } // (no closer look either)
+      if (!res) { wasStopped = true; readerUi.reader.hide(); toast('Cancelled. No videos were read.'); return; } // (no closer look either)
       setScanStatus('Working out the episodes…');
       return Promise.all(shows.map(resolveShow)).then(function () { return opt.noAutoSplit ? null : splitClearOnes(files); });
     }).catch(function (e) { if (opt.raise) throw e; toast('Couldn’t read the title cards: ' + e.message); })
@@ -2558,19 +1914,19 @@
       return ep.needsSplit ? settings.autoSplit !== false : !!settings.splitEvery;
     });
     if (!todo.length) return null;
-    var done = 0;
+    var done = 0, failed = 0;
     setScanStatus('Finding where to split ' + todo.length + (todo.length === 1 ? ' video…' : ' videos…'));
     return todo.reduce(function (p, v) {
-      return p.then(function () { return autoSplit(v, v.episode.entries, true).then(function (ok) { if (ok) done++; }, function () {}); });
+      return p.then(function () { return fixUi.autoSplit(v, v.episode.entries, true).then(function (ok) { if (ok) done++; }, function () { failed++; }); });
     }, Promise.resolve()).then(function () {
-      if (done) toast('Split ' + done + (done === 1 ? ' video' : ' videos') + ' into one file per episode (their title cards were read clearly). Check All shows each cut.');
+      var couldnt = failed ? ' Couldn’t find where to split ' + countOf(failed, 'other video') + '.' : '';
+      if (done) toast('Split ' + done + (done === 1 ? ' video' : ' videos') + ' into one file per episode (their title cards were read clearly). Check All shows each cut.' + couldnt);
+      else if (failed) toast('Couldn’t find where to split ' + countOf(failed, 'video') + '. Try Split by Hand… in its details.');
     });
   }
   on('scanBarStop', 'click', function () { native.cancelCards(); scanBar('Stopping after this video…', 1); });
-  on('readerStop', 'click', function () { native.cancelCards(); reader.stopping(); setScanStatus('Stopping…'); });
+  on('readerStop', 'click', function () { native.cancelCards(); readerUi.reader.stopping(); setScanStatus('Stopping…'); });
   function syncOrderHelp() {
-    var svc = tvService();
-    var want = settings.order === 'tmdb' ? 'The Movie Database' : 'TheTVDB';
     // (A missing key is said in the box below it; see syncKeyStates.)
     $('orderHelp').textContent = (settings.order === 'tmdb'
       ? 'Plex uses The Movie Database unless you change it in Plex (open the show → Edit → Advanced → Episode ordering).'
@@ -2627,13 +1983,14 @@
     var sheetOpen = !!document.querySelector('dialog[open]');
     var k = e.key.toLowerCase();
     if (mod && k === 'o') { e.preventDefault(); if (e.shiftKey) pickFolder(); else pickFiles(); return; }
-    if (mod && k === ',') { e.preventDefault(); if (!sheetOpen) openSheet('settings'); return; }
-    if (mod && k === 'enter' && !sheetOpen) { e.preventDefault(); if (!$('renameBtn').disabled) openSheet('rename'); return; }
-    if (mod && k === 'z' && !e.shiftKey && !typing && !sheetOpen) { e.preventDefault(); if (!undoStep()) toast('Nothing to undo.'); return; }
+    if (mod && k === ',') { e.preventDefault(); if (!sheetOpen) renameUi.openSheet('settings'); return; }
+    if (mod && k === 'enter' && !sheetOpen) { e.preventDefault(); if (!$('renameBtn').disabled) renameUi.openSheet('rename'); return; }
+    if (mod && k === 'z' && !e.shiftKey && !typing && !sheetOpen) { e.preventDefault(); if (!undo.undoStep()) toast('Nothing to undo.'); return; }
     if ((mod && k === 'f') || (!mod && e.key === '/' && !typing && !sheetOpen)) { if (items.length) { e.preventDefault(); $('findInput').focus(); $('findInput').select(); } return; }
     if (sheetOpen || mod || e.altKey) return;
     if (e.key === 'Escape') {
-      if (!$('mainMenu').hidden) { e.preventDefault(); closeMenu(true); return; }
+      var openMenu = menus.find(function (m) { return m.isOpen(); });
+      if (openMenu) { e.preventDefault(); openMenu.close(true); return; }
       if (drawerOpen && $('epBrowser').hidden) { e.preventDefault(); closeDrawer(); }
       return;
     }
@@ -2642,14 +1999,14 @@
     if (/^[1-9]$/.test(e.key)) {
       var n = Number(e.key) - 1, sel = itemById(selectedId);
       // With the details open, the keys pick from its "Or is it…" answers; otherwise they answer the Needs-you card.
-      if (drawerOpen && sel && !$('epQuick').hidden && $('epBrowser').hidden && usePick(sel, n)) { e.preventDefault(); return; }
-      if (answerNeeds(n)) e.preventDefault();
+      if (drawerOpen && sel && !$('epQuick').hidden && $('epBrowser').hidden && fixUi.usePick(sel, n)) { e.preventDefault(); return; }
+      if (needsUi.answerNeeds(n)) e.preventDefault();
       return;
     }
     if (k === 'e') {
-      var ask = drawerOpen ? itemById(selectedId) : itemById(needsShownId) || itemById(selectedId);
+      var ask = drawerOpen ? itemById(selectedId) : itemById(needsUi.needsShownId) || itemById(selectedId);
       var av = ask && (linkedVideo(ask) || ask);
-      if (av && canLook(av) && av.parsed.isVideo && av.kind === 'episode' && !scanning) { e.preventDefault(); select(ask.id); openEditor(ask); }
+      if (av && canLook(av) && av.parsed.isVideo && av.kind === 'episode' && !scanning) { e.preventDefault(); select(ask.id); fixUi.openEditor(ask); }
       return;
     }
     if (e.key === 'Enter' && selectedId && (document.activeElement === document.body || document.activeElement === $('list'))) { e.preventDefault(); openDrawer(); return; }
@@ -2657,12 +2014,12 @@
   });
   // Next: the next file that needs you, in the order you see them (wraps around).
   function nextToCheck() {
-    var all = needsList();
+    var all = needsUi.needsList();
     if (!all.length) all = shelves(items).reduce(function (a, sh) { return a.concat(sh.items); }, []).filter(needsReview);
     if (!all.length) return;
-    var at = all.findIndex(function (i) { return i.id === (needsShownId || selectedId); });
+    var at = all.findIndex(function (i) { return i.id === (needsUi.needsShownId || selectedId); });
     var nx = all[(at + 1) % all.length];
-    needsShownId = nx.id;
+    needsUi.needsShownId = nx.id;
     select(nx.id);
   }
   // Arrow keys move through the list
@@ -2683,100 +2040,10 @@
   native.getKey('tvdbPin').then(function (k) { settings.tvdbPin = k || ''; });
   native.getKey('acoustid').then(function (k) { settings.acoustKey = k || ''; });
   native.version().then(function (v) { $('appVersion').textContent = 'Version ' + v; });
-  // ---------- Updates (only when you click; see desktop/updates.js) ----------
-  var up = { state: 'idle', info: null };
-  function fmtMB(b) { return b >= 1e6 ? Math.round(b / 1048576) + ' MB' : Math.max(1, Math.round(b / 1024)) + ' KB'; }
-  function fmtDate(iso) { var d = new Date(iso); return isNaN(d) ? '' : d.toLocaleDateString(undefined, { month: 'long', day: 'numeric', year: 'numeric' }); }
-  // Release notes as tidy lines: "- x" become bullets, "## x" small headings. Plain text only.
-  function notesInto(box, text) {
-    box.textContent = '';
-    var list = null;
-    (text || '').split('\n').forEach(function (line) {
-      var b = line.match(/^\s*[-•*]\s+(.*)$/), h = line.match(/^#+\s*(.*)$/);
-      if (b) { if (!list) { list = el('ul'); box.appendChild(list); } list.appendChild(el('li', { text: b[1] })); return; }
-      if (/^\s+\S/.test(line) && list && list.lastChild) { list.lastChild.textContent += ' ' + line.trim(); return; }
-      list = null;
-      if (h) box.appendChild(el('h4', { text: h[1] }));
-      else if (line.trim()) box.appendChild(el('p', { text: line.trim() }));
-    });
-    if (!box.childNodes.length) box.appendChild(el('p', { class: 'muted', text: 'Fixes and improvements.' }));
-  }
-  function upShow(state, o) {
-    o = o || {};
-    up.state = state;
-    var box = $('upBox'); box.dataset.state = state;
-    $('upTitle').textContent = o.title || '';
-    $('upSub').textContent = o.sub || '';
-    $('upBadge').className = 'up-badge ' + (o.badge || '');
-    $('upNotesBox').hidden = !o.notes;
-    if (o.notes) notesInto($('upNotes'), o.notes);
-    $('upProgressBox').hidden = state !== 'downloading' && state !== 'starting';
-    $('upTrust').hidden = !o.trust;
-    var p = $('upPrimary'), s2 = $('upSecondary');
-    p.hidden = !o.primary; p.textContent = o.primary || ''; p.disabled = false;
-    s2.textContent = o.secondary || 'Close'; s2.hidden = o.secondary === false;
-  }
-  function upProgress(got, total) {
-    var f = total ? Math.min(1, got / total) : 0;
-    $('upBar').style.width = (f * 100).toFixed(1) + '%';
-    $('upProgressText').textContent = total ? 'Downloading ' + fmtMB(got) + ' of ' + fmtMB(total) : 'Downloading ' + fmtMB(got);
-    $('upProgressPct').textContent = total ? Math.round(f * 100) + '%' : '';
-  }
-  native.onUpdateProgress(function (p) { if (up.state === 'downloading') upProgress(p.got, p.total); });
-  function checkForUpdates() {
-    var d = $('updateSheet');
-    if (!d.open) d.showModal();
-    if (up.state === 'downloading' || up.state === 'starting') return;
-    upShow('checking', { title: 'Checking for updates…', sub: 'Asking Shelf’s GitHub page for the newest version.', badge: 'spin', secondary: 'Cancel' });
-    native.checkUpdate().then(function (r) {
-      if (up.state !== 'checking') return;
-      up.info = r;
-      $('updateDot').hidden = !r.newer;
-      menuBtn.classList.toggle('has-update', !!r.newer);
-      if (!r.newer) {
-        upShow('current', { title: 'Shelf is up to date', sub: 'Version ' + r.current + ' is the newest version.', badge: 'ok', secondary: 'Done' });
-        return;
-      }
-      var how = r.kind === 'portable' ? 'Download & Open' : r.kind === 'setup' ? 'Download & Install' : 'Open Download Page';
-      upShow('available', {
-        title: 'Shelf ' + r.version + ' is available',
-        sub: 'You have ' + r.current + (r.date ? ' · Released ' + fmtDate(r.date) : '') + (r.size ? ' · ' + fmtMB(r.size) : ''),
-        badge: 'new', notes: r.notes || ' ', trust: r.canInstall, primary: how, secondary: 'Later'
-      });
-      $('upTrustText').textContent = r.kind === 'portable'
-        ? 'Saved next to this copy of Shelf, from Shelf’s GitHub page, and checked against its fingerprint before it opens.'
-        : 'Downloaded from Shelf’s GitHub page and checked against its fingerprint before it runs. Your settings and keys are kept.';
-    }).catch(function (e) {
-      if (up.state !== 'checking') return;
-      upShow('error', { title: 'Couldn’t check for updates', sub: (e && e.message ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : 'Check your internet connection and try again.'), badge: 'warn', primary: 'Try Again', secondary: 'Close' });
-    });
-  }
-  on('updatesNav', 'click', checkForUpdates);
-  on('checkUpdates', 'click', function () { $('aboutSheet').close(); checkForUpdates(); });
-  on('upPrimary', 'click', function () {
-    if (up.state === 'error') { checkForUpdates(); return; }
-    if (up.state !== 'available' || !up.info) return;
-    if (!up.info.canInstall) { native.installUpdate(); $('updateSheet').close(); up.state = 'idle'; return; }
-    var portable = up.info.kind === 'portable';
-    upShow('downloading', { title: 'Downloading Shelf ' + up.info.version + '…', sub: portable ? 'The new copy will open when it’s ready.' : 'The installer will start when it’s ready. Shelf will close so it can update.', badge: 'spin', trust: true, secondary: 'Cancel' });
-    upProgress(0, up.info.size);
-    native.installUpdate().then(function (r) {
-      upShow('starting', { title: portable ? 'Opening Shelf ' + up.info.version + '…' : 'Starting the installer…', sub: portable ? 'Saved as ' + r.file + ' next to this copy. This window will close.' : 'Follow the installer’s steps. Shelf will close now.', badge: 'ok', trust: true, secondary: false });
-      $('upBar').style.width = '100%'; $('upProgressText').textContent = 'Downloaded and checked'; $('upProgressPct').textContent = '✓';
-    }).catch(function (e) {
-      var msg = e && e.message ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : '';
-      if (/Cancelled/.test(msg)) { upShow('available', { title: 'Shelf ' + up.info.version + ' is available', sub: 'Download cancelled. Nothing was changed.', badge: 'new', notes: up.info.notes || ' ', trust: true, primary: portable ? 'Download & Open' : 'Download & Install', secondary: 'Later' }); return; }
-      upShow('error', { title: 'The update didn’t finish', sub: msg || 'Something went wrong. Nothing was changed.', badge: 'warn', primary: 'Try Again', secondary: 'Close' });
-    });
+  // ---------- Updates (js/updatesui.js) ----------
+  window.ShelfUpdates({
+    $: $, el: el, menuBtn: menuBtn, native: native, on: on, plainError: plainError
   });
-  on('upSecondary', 'click', function () {
-    if (up.state === 'downloading') { native.cancelUpdate(); return; }
-    if (up.state === 'checking') up.state = 'idle';
-    $('updateSheet').close();
-  });
-  $('updateSheet').addEventListener('cancel', function (e) { if (up.state === 'downloading' || up.state === 'starting') e.preventDefault(); else if (up.state === 'checking') up.state = 'idle'; });
-  // While Shelf's permission window is open, this window steps back.
-  native.onModal(function (open) { document.body.classList.toggle('is-asking', open); });
 
   // ---------- Check Episodes window ----------
   // Title cards Shelf read in this video, for the window to show (and jump to).
@@ -2811,7 +2078,7 @@
     });
     var show = (current(v) || {}).title, notTitle = notTitleOf(current(v));
     // A rougher reading counts for the episodes Shelf settled on and those around them (as when it worked them out).
-    var rows = episodeRows(v);
+    var rows = episodeUi.episodeRows(v);
     var near = list.filter(function (e) { return e.number != null && rows.some(function (x) { return x.season === e.season && Math.abs(x.number - e.number) <= 6; }); });
     // A card from a season far from the file's name needs to be read almost perfectly (as when it was read).
     var inSeason = v.parsed && v.parsed.season != null ? list.filter(function (e) { return e.number != null && Math.abs(e.season - v.parsed.season) <= 1; }) : null;
@@ -2907,726 +2174,30 @@
   }
   function byNumber(es) { return es.slice().sort(function (a, b) { return a.season - b.season || a.number - b.number; }); }
 
-  // ---------- Sound tracks (English, Hindi…): see desktop/audiotracks.js ----------
-  var LANG_NAMES = { eng: 'English', spa: 'Spanish', fre: 'French', ger: 'German', ita: 'Italian', por: 'Portuguese', jpn: 'Japanese', kor: 'Korean',
-    chi: 'Chinese', hin: 'Hindi', tam: 'Tamil', tel: 'Telugu', rus: 'Russian', ara: 'Arabic', dut: 'Dutch', swe: 'Swedish', pol: 'Polish', tur: 'Turkish' };
-  function langLabel(c) { return LANG_NAMES[c] || (c ? c.toUpperCase() : 'Unknown language'); }
-  function trackLabel(t) { return t.lang ? (t.langName || langLabel(t.lang)) : 'Unknown language'; }
-  // Which videos' tracks are known: read in the background, two at a time (a second or less each).
-  var soundQueue = [], soundBusy = 0;
-  function canSound(v) { return !!(v && native.audioTracks && v.parsed.isVideo && v.fullPath && !v.remote && (v.kind === 'episode' || v.kind === 'movie') && v.status !== 'done' && v.status !== 'skipped'); }
-  function wantSound(list) {
-    list.forEach(function (v) { if (!v.sound && !v._soundAsked && canSound(v)) { v._soundAsked = true; soundQueue.push(v); } });
-    while (soundBusy < 2 && soundQueue.length) readSound(soundQueue.shift());
-  }
-  function readSound(v) {
-    soundBusy++;
-    native.audioTracks(v.fullPath).then(function (r) { v.sound = { tracks: r.tracks || [] }; }, function () { v.sound = { tracks: [], failed: true }; }).then(function () {
-      soundBusy--;
-      if (soundQueue.length) readSound(soundQueue.shift());
-      var sel = itemById(selectedId);
-      if (sel && (sel === v || linkedVideo(sel) === v)) renderSound(sel);
-      if ($('renameSheet').open) prepareRename();
-    });
-  }
-  function firstNow(ts) { var d = ts.filter(function (t) { return t.def; })[0]; return d ? d.n : ts.length ? ts[0].n : -1; }
-  // What Rename Now does to a video's sound tracks: { keep, first, add } (see audiotracks.js checkPlan), or null.
-  function soundPlanFor(v) {
-    var ts = v && v.sound && v.sound.tracks;
-    if (!ts || !ts.length || settings.mode === 'link' || v.remote || v.split || !v.fullPath || v.kind === 'track') return null;
-    var plan;
-    if (v.soundPick) plan = { keep: v.soundPick.keep.slice(), first: v.soundPick.first, add: v.soundPick.add || null };
-    else {
-      var want = settings.audioLang, rule = settings.audioRule;
-      if (rule === 'leave' || !want) return null;
-      var mine = ts.filter(function (t) { return t.lang === want; });
-      if (!mine.length || !ts.some(function (t) { return t.lang && t.lang !== want; })) return null;
-      var best = mine.filter(function (t) { return t.def; })[0] || mine[0];
-      // (Keep only yours: tracks without a language label stay, as Shelf can't tell what they are.)
-      plan = { keep: ts.filter(function (t) { return rule !== 'only' || t.lang === want || !t.lang; }).map(function (t) { return t.n; }), first: best.n, add: null };
-    }
-    var same = plan.keep.length === ts.length && !plan.add && plan.first === firstNow(ts) && ts.filter(function (t) { return t.def; }).length <= 1;
-    return same ? null : plan;
-  }
-  // The plan Rename Now uses (unless you switched it off there).
-  function soundFor(v) { return settings.soundOn !== false ? soundPlanFor(v) : null; }
-  function soundWords(v, plan) {
-    var ts = (v.sound && v.sound.tracks) || [];
-    if (!plan) return 'Sound tracks left as they are';
-    var name = function (x) { return x === 'add' ? langLabel(plan.add.lang) + ' (added)' : trackLabel(ts[x] || {}); };
-    var gone = ts.filter(function (t) { return plan.keep.indexOf(t.n) < 0; }).map(trackLabel);
-    return [name(plan.first) + ' plays first', gone.length ? gone.join(', ') + ' removed' : '', plan.add && plan.first !== 'add' ? langLabel(plan.add.lang) + ' added' : ''].filter(Boolean).join('; ');
-  }
-  // Your picks for this video, starting from what Rename Now would do now.
-  function soundEdit(v, fn) {
-    var ts = v.sound.tracks, cur = soundPlanFor(v) || { keep: ts.map(function (t) { return t.n; }), first: firstNow(ts), add: null };
-    var p = { keep: cur.keep.slice(), first: cur.first, add: cur.add ? Object.assign({}, cur.add) : null };
-    fn(p);
-    if (!p.keep.length && !p.add) { toast('Keep at least one sound track.'); render(); return; }
-    if (p.first !== 'add' && p.keep.indexOf(p.first) < 0) p.first = p.keep.length ? p.keep[0] : 'add';
-    if (p.first === 'add' && !p.add) p.first = p.keep[0];
-    remember('the sound tracks of “' + v.name + '”');
-    v.soundPick = p;
-    render();
-  }
-  function renderSound(item) {
-    var box = $('inspSound'), v = linkedVideo(item) || item;
-    var ts = v.sound && v.sound.tracks;
-    box.hidden = !canSound(v) || !ts || !ts.length || item.status === 'done';
-    if (box.hidden) { box.textContent = ''; return; }
-    var plan = soundPlanFor(v), link = settings.mode === 'link';
-    var keep = plan ? plan.keep : ts.map(function (t) { return t.n; }), first = plan ? plan.first : firstNow(ts);
-    var row = function (key, b, small, kept, extra) {
-      var box1 = el('input', { type: 'checkbox', checked: kept, 'aria-label': 'Keep ' + b, disabled: link || (key === 'add'), style: key === 'add' ? 'visibility:hidden' : null });
-      if (key !== 'add') box1.addEventListener('change', function () { soundEdit(v, function (p) { if (box1.checked) { if (p.keep.indexOf(key) < 0) p.keep.push(key); p.keep.sort(function (x, y) { return x - y; }); } else p.keep = p.keep.filter(function (n) { return n !== key; }); }); });
-      var radio = el('input', { type: 'radio', name: 'sndFirst', checked: first === key, disabled: link || !kept });
-      radio.addEventListener('change', function () { soundEdit(v, function (p) { p.first = key; }); });
-      return el('div', { class: 'snd-row' + (kept ? '' : ' is-off') }, [box1, el('span', { class: 'snd-name' }, [el('b', { text: b }), small ? el('small', { text: small, title: small }) : null].concat(extra || [])),
-        el('label', { class: 'snd-first', title: 'This one plays first (Plex and players pick it)' }, [radio, el('span', { text: 'Plays first' })])]);
-    };
-    var rows = ts.map(function (t) {
-      return row(t.n, trackLabel(t), [t.codec ? t.codec.toUpperCase() : '', t.channels, t.title && t.title !== trackLabel(t) ? '“' + t.title + '”' : ''].filter(Boolean).join(' · '), keep.indexOf(t.n) >= 0);
-    });
-    if (plan && plan.add) {
-      var a = plan.add, sel = el('select', { class: 'text', 'aria-label': 'Its language' }, [el('option', { value: '', text: 'Which language?' })].concat(Object.keys(LANG_NAMES).map(function (c) { return el('option', { value: c, text: LANG_NAMES[c] }); })));
-      sel.value = a.lang || '';
-      sel.addEventListener('change', function () { soundEdit(v, function (p) { p.add.lang = sel.value; }); });
-      var rm = el('button', { type: 'button', class: 'link-btn quiet', text: 'Remove' });
-      rm.addEventListener('click', function () { soundEdit(v, function (p) { p.add = null; if (p.first === 'add') p.first = firstNow(ts); }); });
-      rows.push(row('add', '+ ' + (a.lang ? langLabel(a.lang) : 'Added track'), 'From “' + (a.name || a.file.split(/[\\/]/).pop()) + '” · lined up (' + (a.offset === 0 ? 'starts together' : Math.abs(a.offset).toFixed(2) + ' s ' + (a.offset < 0 ? 'earlier' : 'later')) + ')', true, [el('span', { class: 'snd-acts' }, [sel, rm])]));
-    }
-    var what = link ? 'Hard Link can’t change sound tracks (the link and your original are one file). Choose Move or Copy in Rename Now.'
-      : plan ? 'Rename Now makes a copy: ' + soundWords(v, plan) + '. ' + (plan.add ? 'Only the added track is re-encoded (once, to line it up); the rest is copied as it is.' : 'Nothing is re-encoded.') + (v.soundPick ? '' : ' (Your setting for videos with more than one language.)')
-      : ts.length > 1 ? 'Left as they are: ' + trackLabel(ts[firstNow(ts)] || ts[0]) + ' plays first.' : 'Left as it is.';
-    var add = el('button', { type: 'button', class: 'pill small-pill', id: 'sndAdd', text: 'Add a Language from Another File…', disabled: link });
-    add.addEventListener('click', function () { addSound(v); });
-    var acts = [add];
-    if (v.soundPick) { var reset = el('button', { type: 'button', class: 'link-btn quiet', text: 'Undo My Changes' }); reset.addEventListener('click', function () { remember('the sound tracks of “' + v.name + '”'); v.soundPick = null; render(); }); acts.push(reset); }
-    box.replaceChildren(el('span', { class: 'section-label', text: ts.length === 1 ? 'Sound track' : ts.length + ' sound tracks' }), el('div', { class: 'snd-list' }, rows),
-      el('p', { class: 'snd-what', id: 'sndWhat', text: what }), el('div', { class: 'snd-acts' }, acts));
-  }
-  // Another copy of the same episode or movie (another release, in another language): one of its sound tracks,
-  // lined up with this video's (or refused when it can't be: a different cut, or a European copy running 4% fast).
-  function addSound(v) {
-    native.pickAudioSource(v.fullPath).then(function (r) {
-      if (!r) return null;
-      var mineLangs = v.sound.tracks.map(function (t) { return t.lang; });
-      var t = r.tracks.filter(function (x) { return x.lang && mineLangs.indexOf(x.lang) < 0; })[0] || r.tracks.filter(function (x) { return x.def; })[0] || r.tracks[0];
-      if (!t) { toast('“' + r.name + '” has no sound track.'); return null; }
-      return work('Lining up the sound of “' + r.name + '”…', function () { return native.alignAudio(v.fullPath, r.file, t.n); }).then(function (a) {
-        if (!a || !a.ok) { toast('Couldn’t add it: ' + ((a && a.why) || 'its sound doesn’t line up with this video.')); return; }
-        soundEdit(v, function (p) { p.add = { file: r.file, name: r.name, n: t.n, offset: a.offset, lang: t.lang || '' }; });
-        toast('Added ' + (t.lang ? trackLabel(t) : 'its sound track') + ' from “' + r.name + '”: it lines up ' + (a.offset === 0 ? 'exactly' : Math.abs(a.offset).toFixed(2) + ' s ' + (a.offset < 0 ? 'earlier' : 'later')) + '. Rename Now puts it in the copy.');
-      });
-    }, function (e) { toast(String(e.message || e).replace(/^Error invoking remote method '[^']*':\s*(\w*Error:\s*)?/, '')); });
-  }
-  function inRow(es) { return es.every(function (e, k) { return k === 0 || (e.season === es[k - 1].season && e.number === es[k - 1].number + 1); }); }
-  function joinAnd(xs) { return xs.length < 2 ? xs.join('') : xs.slice(0, -1).join(', ') + ' and ' + xs[xs.length - 1]; }
-  // The episodes Shelf thinks a video holds, in the order they play (with where each title card was read).
-  function episodeRows(v, item) {
-    if (v.split) return v.split.pieces.map(function (p) { return p.entry; });
-    var ep = v.episode;
-    if (ep) return ep.entries && ep.entries.length ? ep.entries : [{ season: ep.season, number: ep.number, name: ep.name }];
-    var it = item || v, s0 = it.parsed.season != null ? it.parsed.season : 1;
-    return [{ season: s0, number: it.parsed.episode || 1, name: it.parsed.episodeTitle || '' }];
-  }
-  // A title card's frame (fetched only for videos you let Shelf look inside; kept in memory).
-  function cardFrame(v, t, w) {
-    v._frames = v._frames || {};
-    var key = t.toFixed(2) + '@' + w;
-    if (!v._frames[key]) {
-      v._frames[key] = (native.cardFrame ? native.cardFrame(v.fullPath, t, w) : Promise.resolve(null)).then(function (bytes) {
-        return bytes ? URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' })) : null;
-      }).catch(function () { return null; });
-    }
-    return v._frames[key];
-  }
-  // Plex shows a file (on your server) as another episode than its name says. Said in words, or '' when it doesn't
-  // (or you've dealt with it). When Shelf agrees with the name, Plex is using a different episode order for the show.
-  function plexSaysCode(v) { return 'S' + pad2(v.plexSays.season) + 'E' + pad2(v.plexSays.number); }
-  function plexDiffers(item) {
-    var v = linkedVideo(item) || item;
-    if (!v.plexSays || v.plexFixed || !v.episode || v.confirmed) return '';
-    var said = 'Plex shows this file as ' + plexSaysCode(v) + (v.plexSays.title ? ' “' + v.plexSays.title + '”' : '');
-    return plexOrderIsWrong(v) ? said + ', but its name is right: Plex is using a different episode order for this show.'
-      : said + '. Rename Now gives it the right name.';
-  }
-  function plexOrderIsWrong(v) {
-    var ep = v.episode, p = v.parsed;
-    return !!(ep && p && p.season === ep.season && p.episode === ep.number);
-  }
-  function plexOrderWanted() { return tvService() === 'TVmaze' ? 'tvdb' : settings.order; }
-  var ORDER_NAMES = { tmdb: 'The Movie Database', tvdb: 'TheTVDB (Aired)', tvdbdvd: 'TheTVDB (DVD)' };
-  function fixPlexOrder(v) {
-    var want = plexOrderWanted(), show = (current(v) || {}).title || 'this show';
-    return work('Changing ' + show + '’s episode order in Plex…', function () { return native.plexShowOrder(v.plexShow, want); }).then(function (r) {
-      items.forEach(function (i) { if (i.plexShow === v.plexShow) { i.plexFixed = true; applyStatus(i); } });
-      render();
-      toast('Plex now uses ' + (r && r.label ? r.label : ORDER_NAMES[want]) + ' for ' + show + ', the order Shelf names its files in. Plex is refreshing it.');
-    }, function (e) { toast('Couldn’t change it: ' + (e && e.message ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : 'Plex didn’t answer') + '.'); });
-  }
+  // ---------- Sound tracks, and the episodes in a file (js/episodeui.js) ----------
+  var episodeUi = window.ShelfEpisodes({
+    $: $, applyStatus: applyStatus, canLook: canLook, current: current, el: el, epCode: epCode, itemById: itemById,
+    linkedVideo: linkedVideo, native: native, pad2: pad2, plainError: plainError, prepareRename: renameUi.prepareRename,
+    render: render, settings: settings, toast: toast, tvService: tvService, undo: undo, work: work, workErr: workErr,
+    get items() { return items; }, get selectedId() { return selectedId; }, get fixUi() { return fixUi; }
+  });
 
-  // A problem with a file's episodes, in plain words, and what you can do about it.
-  function issueFor(item) {
-    var v = linkedVideo(item) || item, ep = v.episode;
-    if (!ep || v.split || item.status === 'done' || item.kind !== 'episode') return null;
-    if (plexDiffers(v) && plexOrderIsWrong(v) && v.plexShow && !item.epBlock) {
-      var showName = (current(v) || {}).title || 'this show';
-      return { kind: 'plexorder', title: 'Plex shows this as ' + plexSaysCode(v),
-        text: 'Its name says ' + epCode(ep) + ' “' + ep.name + '”, which is right in ' + ORDER_NAMES[plexOrderWanted()] + '’s order. Plex is using another order for ' + showName +
-          ', so its episodes come out shifted. Shelf can set ' + showName + ' to ' + ORDER_NAMES[plexOrderWanted()] + ' in Plex (its Edit → Advanced → Episode ordering).',
-        actions: [{ label: 'Use ' + ORDER_NAMES[plexOrderWanted()] + ' in Plex', run: function () { return fixPlexOrder(v); } },
-          { label: 'Leave Plex As It Is', link: true, run: function () { v.plexFixed = true; applyStatus(v); render(); } }] };
-    }
-    var names = function (es) { return es.map(function (e) { return epCode(e) + ' “' + e.name + '”'; }); };
-    var look = canLook(v) ? [{ label: 'Inspect…', title: 'Play the video to see for yourself', run: function () { openEditor(item); } }] : [];
-    if (ep.needsSplit) {
-      var es = ep.entries || [];
-      return { kind: 'apart', title: 'This file holds ' + es.length + ' separate episodes',
-        text: joinAnd(names(es)) + ' aren’t next to each other in the episode list, so Plex needs a separate file for each. Shelf can split it for you, without re-encoding.',
-        actions: (canLook(v) ? [{ label: 'Split into ' + es.length + ' Files', run: function () { return work('Finding where to split…', function () { return autoSplit(v, es); }).catch(workErr); } }] : []).concat(look) };
-    }
-    if (!item.epBlock) return null;
-    var note = item.epProblem || '';
-    if (ep.how === 'card' && /one long episode/.test(note)) {
-      return { kind: 'single', title: 'One long episode?',
-        text: 'Shelf read one title card (“' + ep.name + '”) and no second one. Is the whole file this episode, or are there two?',
-        actions: [
-          { label: 'One Episode', run: function () { setCount(item, 'one'); } },
-          { label: 'Two Episodes', title: 'Add the episode that comes after it (change it if it’s a different one)', run: function () { setCount(item, 'more'); } }
-        ].concat(canLook(v) ? [{ label: 'Find It in the Video…', link: true, title: 'Find the second title card in the video and say which episode it is', run: function () { openEditor(item, { part: 1, of: 2 }); } }] : []) };
-    }
-    // One card read in a video long enough for more: Shelf's guess for the rest, to keep, drop, or find in the video.
-    var more = ep.how === 'card' && /long enough for (\d+) episodes/.exec(note);
-    if (more) {
-      var es3 = ep.entries || [];
-      return { kind: 'more', title: (+more[1] === 2 ? 'Two' : more[1]) + ' episodes in this file?', text: note,
-        actions: [
-          { label: es3.length === 2 ? 'Yes, Both' : 'Yes, All ' + es3.length, title: 'Keep ' + joinAnd(names(es3)), run: function () { useEntries(v, episodeRows(v, item).map(function (e) { return Object.assign({}, e); }), 'Saved: ' + es3.length + ' episodes.'); } },
-          { label: 'Just One Episode', title: 'The whole file is ' + epCode(es3[0] || ep) + ' “' + (es3[0] || ep).name + '”', run: function () { setCount(item, 'one'); } }
-        ].concat(canLook(v) ? [{ label: 'Find It in the Video…', link: true, title: 'Find the next title card in the video and say which episode it is', run: function () { openEditor(item, { part: 1, of: Math.max(2, es3.length) }); } }] : []) };
-    }
-    if (ep.how === 'half') {
-      return { kind: 'half', title: 'The other half of “' + ep.name + '”?', text: note,
-        actions: [{ label: 'Yes, It Is', title: 'Keep ' + names(ep.entries || [ep])[0] + (ep.part ? ', part ' + ep.part.slice(2) : ''), run: function () { useEntries(v, (ep.entries || []).map(function (e) { return Object.assign({}, e); }), 'Saved: ' + ep.name + (ep.part ? ', part ' + ep.part.slice(2) : '') + '.'); } }].concat(look) };
-    }
-    return { kind: 'check', title: (ep.entries || []).length > 1 ? 'Which episodes are in this file?' : 'Which episode is this?', text: note || 'Shelf isn’t sure.', actions: look };
-  }
-  // Deep Scan works on any TV video you've added from your computer or listed from your Plex server.
-  function canDeep(item) { var v = linkedVideo(item) || item; return !!(settings.cardScan && canLook(v) && v.parsed.isVideo && !v.split); }
-  // ---------- Quick picks: fixing a file in one click (or one key) ----------
-  // From the show's own episode list, the few answers that are likeliest when Shelf isn't sure: the whole
-  // half-hour this cartoon aired in, one long episode (a double-length special), just the first cartoon,
-  // the half-hours either side. Picking one moves on to the next file that needs you.
-  var quickFor = { id: null, picks: [] };
-  function samePick(a, b) { return a.length === b.length && a.every(function (e, k) { return e.season === b[k].season && e.number === b[k].number; }); }
-  function quickPicks(v, rows, list) {
-    // label: the episodes ("S01E04–E05 Bubblestand & Ripped Pants"); hint: why it's offered, in two or three words.
-    var picks = [], add = function (label, es, hint) {
-      if (!es || !es.length || samePick(es, rows) || picks.some(function (p) { return samePick(p.entries, es); })) return;
-      picks.push({ label: label, hint: hint || '', entries: es });
-    };
-    var first = rows[0], season = first.season;
-    var seasonList = list.filter(function (e) { return e.season === season && e.number != null; }).sort(function (a, b) { return a.number - b.number; });
-    var at = seasonList.findIndex(function (e) { return e.number === first.number; });
-    var code = function (es) { return epCode(es[0]) + (es.length > 1 ? '–E' + pad2(es[es.length - 1].number) : ''); };
-    // Long next to the season's usual episode (a list that gives every cartoon the half-hour's length has none),
-    // and aired on its own: one that shares its half-hour is just listed wrong (TVmaze has "Squid's Day Off" at 30).
-    var lens = seasonList.map(function (e) { return e.runtime || 0; }).filter(Boolean).sort(function (a, b) { return a - b; });
-    var usual = lens.length ? lens[lens.length >> 1] : 11;
-    var groups = P.halfHourGroups(seasonList);
-    var long = function (e) {
-      return e && e.runtime && e.runtime >= Math.max(18, usual * 1.4) && groups.some(function (g) { return g.length === 1 && g[0] === e; });
-    };
-    if (v.segmented) {
-      var gi = groups.findIndex(function (g) { return g.some(function (e) { return e.number === first.number; }); });
-      // The file's own number, read as the Nth half-hour of the season (how most half-hour files are numbered).
-      var n0 = v.parsed && v.parsed.episode, hh = n0 && groups[n0 - 1];
-      var near = [first.number].concat(hh ? [hh[0].number] : []);
-      var dist = function (e) { return Math.min.apply(null, near.map(function (x) { return Math.abs(e.number - x); })); };
-      // The file holds one long episode (a double-length special): the nearest one, or any when the season has
-      // only a few.
-      var allLong = seasonList.filter(long);
-      var longs = allLong.filter(function (e) { return dist(e) <= 12 || allLong.length <= 3; }).sort(function (a, b) { return dist(a) - dist(b); });
-      var say = function (es) { return code(es) + ' ' + P.joinNames(es); };
-      if (rows.length > 1 && long(rows[0])) add(say([rows[0]]), [rows[0]], 'one long episode');
-      if (hh && hh !== groups[gi]) add(say(hh), hh, 'what the name says');
-      if (gi >= 0) add(say(groups[gi]), groups[gi], 'aired together');
-      if (longs[0]) add(say([longs[0]]), [longs[0]], 'one long episode');
-      if (rows.length > 1 && !long(rows[0])) add(say([rows[0]]), [rows[0]], 'just the first');
-      if (gi > 0) add(say(groups[gi - 1]), groups[gi - 1], 'half-hour before');
-      if (gi >= 0 && groups[gi + 1]) add(say(groups[gi + 1]), groups[gi + 1], 'half-hour after');
-    } else if (at >= 0) {
-      if (rows.length > 1) add(epCode(rows[0]) + ' ' + rows[0].name, [rows[0]], 'just the first');
-      else if (seasonList[at + 1] && (!v.minutes || v.minutes >= 36)) add(code([first, seasonList[at + 1]]) + ' ' + first.name + ' & ' + seasonList[at + 1].name, [seasonList[at], seasonList[at + 1]], 'two episodes');
-      if (seasonList[at - 1]) add(epCode(seasonList[at - 1]) + ' ' + seasonList[at - 1].name, [seasonList[at - 1]], 'episode before');
-      if (seasonList[at + 1]) add(epCode(seasonList[at + 1]) + ' ' + seasonList[at + 1].name, [seasonList[at + 1]], 'episode after');
-    }
-    return picks.slice(0, 4);
-  }
-  function paintQuickPicks(item, v, rows) {
-    var box = $('epQuick'), out = $('epQuickList'), c = current(v);
-    var wanted = item.status !== 'done' && !v.split && c && rows.length && (needsReview(item) || !item.confirmed && v.episode && v.episode.how !== 'card' && v.episode.how !== 'title');
-    quickFor = { id: item.id, picks: [] };
-    if (!wanted) { box.hidden = true; return; }
-    listFor(c).then(function (list) {
-      if (selectedId !== item.id) return;
-      var picks = quickPicks(v, rows, list);
-      quickFor = { id: item.id, picks: picks };
-      box.hidden = !picks.length;
-      out.replaceChildren.apply(out, picks.map(function (p, k) {
-        return el('button', { type: 'button', class: 'ep-quick-btn', title: 'Press ' + (k + 1), onclick: function () { usePick(item, k); } },
-          [el('kbd', { text: String(k + 1) }), el('span', { text: p.label })].concat(p.hint ? [el('em', { class: 'hint', text: p.hint })] : []));
-      }));
-    }, function () { box.hidden = true; });
-  }
-  function usePick(item, k) {
-    var p = quickFor.id === item.id && quickFor.picks[k];
-    if (!p) return false;
-    var v = linkedVideo(item) || item;
-    useEntries(v, p.entries, 'Saved: ' + p.label + '.').then(function () {
-      // On to the next file that needs you, so a whole season can be settled from the keyboard.
-      if (!needsReview(item) && items.some(needsReview)) nextToCheck();
-    });
-    return true;
-  }
-  // A pick from the Needs-you card (it has its own picks; the card moves on to the next file by itself).
-  function usePickEntries(item, p) {
-    useEntries(linkedVideo(item) || item, p.entries, 'Saved: ' + p.label + '.');
-  }
+  // ---------- Quick picks, fixing a file by hand, and splitting (js/fixui.js) ----------
+  var fixUi = window.ShelfFix({
+    $: $, P: P, busy: busy, byNumber: byNumber, canLook: canLook, cardsForCached: cardsForCached, countOf: countOf,
+    current: current, el: el, epCode: epCode, episodeRows: episodeUi.episodeRows, fmtClock: fmtClock, inRow: episodeUi.inRow,
+    itemById: itemById, linkedVideo: linkedVideo, listFor: listFor, nameFor: nameFor, native: native,
+    needsReview: needsReview, nextToCheck: nextToCheck, notTitleOf: notTitleOf, on: on, pad2: pad2,
+    readCardsOf: readCardsOf, render: render, resolveShow: resolveShow, select: select, showRun: showRun, toast: toast,
+    undo: undo, work: work, workErr: workErr, get items() { return items; }, get selectedId() { return selectedId; },
+    get scanning() { return scanning; }
+  });
 
-  // You chose these episodes for one file.
-  function useEntries(v, es, msg) {
-    remember('the episodes for “' + v.name + '”');
-    var clean = es.map(function (e) { return { season: e.season, number: e.number, name: e.name, runtime: e.runtime || null, card: e.card != null ? e.card : null }; });
-    // (In the order they play, which can differ from the list's: the name's numbers are the run they make.)
-    var srt = byNumber(clean), first = srt[0], last = srt[srt.length - 1];
-    v.manualEp = { season: first.season, number: first.number, end: inRow(srt) && last.number > first.number ? last.number : null, name: P.joinNames(clean), entries: clean };
-    v.split = null; v.confirmed = true;
-    var c = current(v);
-    return (c ? work('Updating the name…', function () { return resolveShow(c); }).then(render, workErr) : Promise.resolve()).then(function () { if (msg) toast(msg); });
-  }
-  // The episode listed after this one (for "Two Episodes").
-  function nextEntry(list, e) {
-    var l = list.filter(function (x) { return x.number != null; });
-    var i = l.findIndex(function (x) { return x.season === e.season && x.number === e.number; });
-    return i >= 0 && l[i + 1] ? l[i + 1] : null;
-  }
-  // One episode, or more than one: always yours to say.
-  function setCount(item, count) {
-    var v = linkedVideo(item) || item, c = current(v);
-    if (!c) return;
-    var rows = episodeRows(v, item).map(function (e) { return Object.assign({}, e); });
-    if (count === 'one') { useEntries(v, [rows[0]], 'Saved: one episode.'); return; }
-    if (rows.length > 1 && !v.split) return;
-    listFor(c).then(function (list) {
-      var nx = nextEntry(list, rows[rows.length - 1]);
-      if (!nx) { toast('There’s no next episode in the list. Use Change… to pick one.'); return; }
-      useEntries(v, rows.concat([{ season: nx.season, number: nx.number, name: nx.name, runtime: nx.runtime || null }]), 'Added ' + epCode(nx) + ' ' + nx.name + '. Wrong one? Click Change.');
-    });
-  }
-  function removeEntry(v, i) {
-    var rows = episodeRows(v).filter(function (e, k) { return k !== i; });
-    if (rows.length) useEntries(v, rows, 'Removed.');
-  }
-  // "Change" on one episode row: pick it from the show's list.
-  function changeEntry(v, i, anchor) {
-    var c = current(v); if (!c) return;
-    listFor(c).then(function (list) {
-      var rows = episodeRows(v).map(function (e) { return Object.assign({}, e); });
-      ShelfEditor.browse(anchor, {
-        list: list, marked: [rows[i]], season: rows[i] ? rows[i].season : null, title: rows.length > 1 ? 'Which episode is part ' + (i + 1) + '?' : 'Which episode is this file?',
-        onPick: function (x) {
-          rows[i] = { season: x.season, number: x.number, name: x.name, runtime: x.runtime || null, card: rows[i] ? rows[i].card : null };
-          useEntries(v, rows, 'Changed to ' + epCode(x) + ' ' + x.name);
-        }
-      });
-    });
-  }
-  // "+ Add Another Episode": pick one from the show's list.
-  function addEntry(v, anchor) {
-    var c = current(v); if (!c) return;
-    listFor(c).then(function (list) {
-      var rows = episodeRows(v).map(function (e) { return Object.assign({}, e); });
-      var last = rows[rows.length - 1];
-      ShelfEditor.browse(anchor, {
-        list: list, marked: rows, season: last ? last.season : null, title: 'Add an episode that’s also in this file',
-        onPick: function (x) {
-          if (rows.some(function (e) { return e.season === x.season && e.number === x.number; })) return;
-          rows.push({ season: x.season, number: x.number, name: x.name, runtime: x.runtime || null });
-          rows.sort(function (p, q) { return p.season - q.season || p.number - q.number; });
-          useEntries(v, rows, 'Added ' + epCode(x) + ' ' + x.name);
-        }
-      });
-    });
-  }
-  // A video (on this PC or your Plex server) that holds more than one episode and isn't split yet.
-  function splittable(item) {
-    var v = linkedVideo(item) || item;
-    return !!(canLook(v) && v.parsed.isVideo && v.kind === 'episode' && !v.split && item.status !== 'done' && current(v) &&
-      episodeRows(v, item).length > 1 && !(v.episode && v.episode.needsSplit)); // (that one already offers to split)
-  }
-  // Split All: every such video of a show, one file per episode. Asks once, then finds each gap.
-  function splitAll(list) {
-    if (scanning || !list.length) return;
-    native.approveSplit(list.map(function (v) { return v.fullPath || v.remote; })).then(function (yes) {
-      if (!yes) { toast('Cancelled. Nothing was split.'); return; }
-      remember('Split All');
-      var job = busy('Finding where to split: 1 of ' + list.length + '…'), done = 0, pieces = 0;
-      return list.reduce(function (p, v, k) {
-        return p.then(function () {
-          job.set('Finding where to split: ' + (k + 1) + ' of ' + list.length + '…');
-          return autoSplit(v, episodeRows(v), true).then(function (ok) { if (ok && v.split) { done++; pieces += v.split.pieces.length; } }, function () {});
-        });
-      }, Promise.resolve()).then(function () {
-        job.done(); render();
-        toast(done ? 'Will split ' + done + (done === 1 ? ' file' : ' files') + ' into ' + pieces + ' episodes when you rename. Check any of them with Edit Split…' : 'Nothing was split.');
-      });
-    });
-  }
-  // Split a video into one file per part, finding the gaps between them (no window needed).
-  function autoSplit(v, parts, quiet) {
-    if (!quiet) remember('splitting “' + v.name + '”');
-    var c = current(v);
-    var secs0 = (v.minutes || 22) * 60;
-    var hints = parts.slice(1).map(function (e, k) {
-      if (e.card != null && !e.unplaced) {
-        var rd = (v.cards || []).filter(function (r) { return !r.heard && Math.abs(r.t - e.card) < 0.05; })[0];
-        return { card: rd && rd.start != null ? rd.start : e.card };
-      }
-      var prev = parts[k];
-      var prevLen = prev && prev.runtime ? (prev.runtime % 15 === 0 ? prev.runtime * 0.75 : prev.runtime) * 60 : null;
-      // (From the cartoon before's title card, when one was read there: a cartoon known only by listening has the moment
-      // its words were heard instead, anywhere in it. Phineas and Ferb's "Monster of Phineas-n-Ferbenstein" was heard at
-      // 4:06, which put the break with "Oil on Candace" at 15:06, and it's at 11:36. Else by the listed lengths, as Edit
-      // Split does.)
-      var prevRead = prev && prev.card != null && !prev.unplaced && (v.cards || []).some(function (r) { return !r.heard && Math.abs(r.t - prev.card) < 0.05; });
-      var allMins = parts.reduce(function (s, e) { return s + (e.runtime || 11); }, 0), uptoMins = parts.slice(0, k + 1).reduce(function (s, e) { return s + (e.runtime || 11); }, 0);
-      var est = prevRead && prevLen && prev.card + prevLen < secs0 - 45 ? prev.card + prevLen : secs0 * uptoMins / allMins;
-      return { est: est };
-    });
-    return native.suggestCuts(v.fullPath || v.remote, hints).then(function (res) {
-      if (!res) { toast('Cancelled. Nothing was changed.'); return false; }
-      var secs = res.secs || secs0;
-      var cuts = res.cuts.map(function (g, k) { return g ? g.at : secs * (k + 1) / parts.length; });
-      v.split = { pieces: parts.map(function (e, k) {
-        return { start: k ? cuts[k - 1] : 0, end: k < parts.length - 1 ? cuts[k] : secs, entry: { season: e.season, number: e.number, name: e.name, runtime: e.runtime || null, card: e.card != null ? e.card : null } };
-      }) };
-      // (Every cut at a black or silent gap Shelf found, not an even guess.)
-      v.split.found = res.cuts.length === parts.length - 1 && res.cuts.every(Boolean);
-      v.manualEp = null;
-      var g0 = res.cuts[0];
-      if (!quiet) toast('Will split into ' + parts.length + ' files' + (g0 ? ' at ' + fmtClock(g0.at) + (g0.why === 'black + silence' ? ' (a black, silent moment)' : '') : '') + '. Check it any time with Edit Split…');
-      return c ? resolveShow(c).then(function () { render(); return true; }) : true;
-    });
-  }
+  // ---------- Settings, looks and the app icon (js/settingsui.js) ----------
+  var settingsUi = window.ShelfSettings({
+    $: $, P: P, el: el, load: load, native: native, on: on, openSheet: renameUi.openSheet, save: save, settings: settings
+  });
 
-  function openEditor(item, lookFor) {
-    var v = linkedVideo(item) || item;
-    var c = current(v);
-    if (!c || !canLook(v)) return;
-    var btn = $('checkEps'); btn.disabled = true;
-    var job = busy('Opening the video…');
-    var run = showRun(v), at = run.indexOf(v), nextItem = at >= 0 ? run[at + 1] : null;
-    var also = at >= 0 ? run.slice(at + 1).map(function (i) { return i.fullPath || i.remote; }) : [];
-    listFor(c).then(function (list) {
-      return native.openSplit(v.fullPath || v.remote, also).then(function (r) {
-        if (!r) { toast('Cancelled. The video wasn’t opened.'); return; }
-        var wantSplit = v.wantSplit; v.wantSplit = false;
-        var before = snapList(), kept = false;
-        var keep = function () { if (!kept) { kept = true; pushStep({ kind: 'list', label: 'your changes in Inspect for “' + v.name + '”', snap: before }); } };
-        var how = v.episode ? v.episode.how : 'number';
-        var entries = v.episode && v.episode.entries && v.episode.entries.length
-          ? v.episode.entries.map(function (e) { return Object.assign({ how: how }, e); })
-          : v.episode ? [{ season: v.episode.season, number: v.episode.number, name: v.episode.name, how: how }] : [];
-        // Fill in runtimes from the list (used to estimate where episodes change).
-        entries.forEach(function (e) { var f = list.filter(function (x) { return x.season === e.season && x.number === e.number; })[0]; if (f) { e.runtime = e.runtime || f.runtime; e.name = e.name || f.name; } });
-        ShelfEditor.open({
-          native: native, token: r.token, secs: r.secs, fps: r.fps, name: v.name, list: list, remote: !!r.remote,
-          entries: entries, cards: cardsForCached(v, list), lookFor: lookFor || null,
-          // Whose title card is on the frame at t: what's read there, matched against the show's list (or null).
-          readFrame: native.mediaRead ? function (t) {
-            return native.mediaRead(r.token, t).then(function (texts) {
-              var inSeason = v.parsed && v.parsed.season != null ? list.filter(function (e) { return e.number != null && Math.abs(e.season - v.parsed.season) <= 1; }) : null;
-              return texts.length ? P.matchCardText(texts, list, [], c.title, inSeason, notTitleOf(c)) : null;
-            });
-          } : null,
-          readCards: function () {
-            if (scanning) return Promise.reject(new Error('Shelf is already reading title cards. Try again when it’s done'));
-            // (Read again more thoroughly if a quick read found nothing before.)
-            return readCardsOf([v], !!v.cards, { noAutoSplit: true, raise: true }).then(function () {
-              v._cardsFor = null;
-              return { cards: cardsForCached(v, list) };
-            });
-          },
-          onMarks: function (marks, secs) {
-            // Your marks count like title cards Shelf read (and beat them). Shelf works the episodes out again.
-            keep();
-            v.marks = marks; v.secs = secs || v.secs; v.manualEp = null; v.split = null; v._cardsFor = null;
-            // ...and teach Shelf where this show's cards are, for its other videos.
-            if (v.fullPath && native.learnMarks && c) native.learnMarks(c.title, v.fullPath, (marks || []).map(function (m) { return m.t; })).catch(function () {});
-            work('Updating the episodes…', function () { return resolveShow(c); }).then(render, workErr);
-          },
-          mode: v.split || wantSplit || (v.episode && v.episode.needsSplit) ? 'split' : 'one',
-          existing: v.split ? { pieces: v.split.pieces } : null,
-          position: run.length > 1 && at >= 0 ? 'File ' + (at + 1) + ' of ' + run.length + ' of this show' : '',
-          nextName: nextItem ? nextItem.name : '',
-          onNext: nextItem ? function () { select(nextItem.id); openEditor(nextItem); } : null,
-          preview: function (mode, ents) { return mode === 'split' ? ents.map(function (e) { return nameFor(v, [e]); }) : [nameFor(v, ents)]; },
-          onSave: function (res) {
-            keep();
-            if (res.mode === 'split') { v.split = { pieces: res.pieces }; toast('Will split into ' + res.pieces.length + ' files when you rename.'); }
-            else {
-              v.split = null;
-              var es = res.entries, last = es[es.length - 1];
-              v.manualEp = { season: es[0].season, number: es[0].number, end: last.number > es[0].number ? last.number : null, name: P.joinNames(es), entries: es };
-              v.confirmed = true;
-              toast('Saved: ' + nameFor(v, es));
-            }
-            work('Updating the name…', function () { return resolveShow(c); }).then(render, workErr);
-          }
-        });
-      });
-    }).catch(function (e) { toast('Couldn’t open the video: ' + e.message); })
-      .then(function () { btn.disabled = false; job.done(); });
-  }
-  on('checkEps', 'click', function () { var item = itemById(selectedId); if (item) openEditor(item); });
-  on('splitNow', 'click', function () {
-    var item = itemById(selectedId); if (!item) return;
-    var v = linkedVideo(item) || item;
-    work('Finding where to split…', function () { return autoSplit(v, episodeRows(v, item)); }).catch(workErr);
-  });
-  on('splitByHand', 'click', function () {
-    var item = itemById(selectedId); if (!item) return;
-    (linkedVideo(item) || item).wantSplit = true;
-    openEditor(item);
-  });
-  on('clearSplit', 'click', function () { var item = itemById(selectedId); var v = item && (linkedVideo(item) || item); if (v) { remember('clearing the split of “' + v.name + '”'); v.split = null; render(); } });
-  document.querySelectorAll('#epCount button').forEach(function (b) {
-    b.addEventListener('click', function () { var item = itemById(selectedId); if (item && b.getAttribute('aria-pressed') !== 'true') setCount(item, b.dataset.count); });
-  });
-  on('epAdd', 'click', function (ev) { var item = itemById(selectedId); if (item) addEntry(linkedVideo(item) || item, ev.currentTarget); });
-  render();
-  // ---------- Looks (themes) ----------
-  var THEMES = ['studio', 'seventies'];
-  function syncThemePicker() {
-    document.querySelectorAll('[data-theme-pick]').forEach(function (b) { b.setAttribute('aria-checked', b.dataset.themePick === settings.theme ? 'true' : 'false'); });
-  }
-  // Switch the look. From a click, the new room sweeps in as a circle from where you clicked.
-  function setTheme(name, instant, from) {
-    if (THEMES.indexOf(name) < 0) name = 'studio';
-    var changed = document.documentElement.dataset.theme !== name;
-    settings.theme = name; save('theme', name); syncThemePicker();
-    if (native.setTheme) native.setTheme(name);
-    if (ICON_STYLES && settings.appIcon === 'auto') setAppIcon('auto', false);
-    if (!changed) return;
-    var apply = function () { document.documentElement.dataset.theme = name; };
-    var calm = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (instant || calm || !document.startViewTransition) { apply(); return; }
-    var x = from ? from.x : innerWidth / 2, y = from ? from.y : innerHeight / 2;
-    var r = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y));
-    var root = document.documentElement;
-    root.style.setProperty('--vt-x', x + 'px'); root.style.setProperty('--vt-y', y + 'px'); root.style.setProperty('--vt-r', Math.ceil(r) + 'px');
-    root.classList.add('theme-moving');
-    var vt = document.startViewTransition(apply);
-    vt.finished.then(function () { root.classList.remove('theme-moving'); }, function () { root.classList.remove('theme-moving'); });
-  }
-  document.querySelectorAll('[data-theme-pick]').forEach(function (b) {
-    b.addEventListener('click', function (e) {
-      var r = b.getBoundingClientRect();
-      setTheme(b.dataset.themePick, false, { x: e.clientX || r.left + r.width / 2, y: e.clientY || r.top + r.height / 2 });
-    });
-  });
-  $('themePicker').addEventListener('keydown', function (e) {
-    if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].indexOf(e.key) < 0) return;
-    e.preventDefault();
-    var i = THEMES.indexOf(settings.theme) + (e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 1);
-    var name = THEMES[(i + THEMES.length) % THEMES.length];
-    setTheme(name); var b = document.querySelector('[data-theme-pick="' + name + '"]'); if (b) b.focus();
-  });
-  setTheme(settings.theme, true);
-
-  // ---------- The Settings window: pages, search, and what each part says ----------
-  var SET_PAGES = ['look', 'names', 'tv', 'music', 'keys', 'cards', 'privacy'];
-  var setPage = load('settingsPage', 'look');
-  if (SET_PAGES.indexOf(setPage) < 0) setPage = 'look';
-  function showSetPage(name, focusId) {
-    if (SET_PAGES.indexOf(name) < 0) name = 'look';
-    if ($('setSearch').value) { $('setSearch').value = ''; findSetting(''); }
-    setPage = name; save('settingsPage', name);
-    document.querySelectorAll('#setTabs .set-tab').forEach(function (t) {
-      var on = t.dataset.page === name;
-      t.setAttribute('aria-selected', on ? 'true' : 'false'); t.tabIndex = on ? 0 : -1;
-    });
-    document.querySelectorAll('#setBody .set-page').forEach(function (p) { p.hidden = p.dataset.page !== name; });
-    $('setBody').scrollTop = 0;
-    if (focusId) setTimeout(function () { var f = $(focusId); if (f) { f.scrollIntoView({ block: 'center' }); f.focus(); } }, 60);
-  }
-  function openSettings(page, focusId) { openSheet('settings'); showSetPage(page, focusId); }
-  document.querySelectorAll('#setTabs .set-tab').forEach(function (t) {
-    t.addEventListener('click', function () { showSetPage(t.dataset.page); });
-  });
-  $('setTabs').addEventListener('keydown', function (e) {
-    var keys = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 };
-    if (!keys[e.key] && e.key !== 'Home' && e.key !== 'End') return;
-    e.preventDefault();
-    var i = e.key === 'Home' ? 0 : e.key === 'End' ? SET_PAGES.length - 1 : (SET_PAGES.indexOf(setPage) + keys[e.key] + SET_PAGES.length) % SET_PAGES.length;
-    showSetPage(SET_PAGES[i]);
-    document.querySelector('#setTabs [data-page="' + SET_PAGES[i] + '"]').focus();
-  });
-  $('settingsSheet').addEventListener('click', function (e) {
-    var g = e.target.closest('[data-goto]');
-    if (g) showSetPage(g.dataset.goto, g.dataset.focus || '');
-  });
-  // Search: every page at once, only the settings whose words match (all the words typed).
-  function findSetting(q) {
-    var words = String(q || '').toLowerCase().split(/\s+/).filter(Boolean);
-    var box = $('setBox'), any = false;
-    box.classList.toggle('is-finding', words.length > 0);
-    document.querySelectorAll('#setBody .set-page').forEach(function (p) {
-      var shown = 0;
-      var has = function (hay) { hay = hay.toLowerCase(); return words.every(function (w) { return hay.indexOf(w) >= 0; }); };
-      p.querySelectorAll('.set-item').forEach(function (it) {
-        // A box of switches is searched switch by switch (each with its own words).
-        var rows = it.querySelectorAll('.group > .row[data-find]'), ok;
-        if (rows.length) {
-          ok = false;
-          rows.forEach(function (r) { var hit = has(r.dataset.find + ' ' + r.textContent); r.hidden = words.length > 0 && !hit; if (hit) ok = true; });
-        } else ok = has((it.dataset.find || '') + ' ' + it.textContent);
-        it.hidden = words.length > 0 && !ok;
-        if (ok) shown++;
-      });
-      p.hidden = words.length ? !shown : p.dataset.page !== setPage;
-      if (words.length && shown) any = true;
-    });
-    $('setNone').hidden = !words.length || any;
-    $('setNoneQ').textContent = q;
-    document.querySelectorAll('#setTabs .set-tab').forEach(function (t) {
-      t.classList.toggle('is-hit', words.length > 0 && !$(t.getAttribute('aria-controls')).hidden);
-    });
-  }
-  on('setSearch', 'input', function (e) { findSetting(e.target.value.trim()); $('setBody').scrollTop = 0; });
-  on('setSearch', 'keydown', function (e) {
-    if (e.key === 'Escape' && e.target.value) { e.preventDefault(); e.stopPropagation(); e.target.value = ''; findSetting(''); }
-  });
-  // Which keys are added: on the Keys page, the dot on its tab, and where a key is needed.
-  function syncKeyStates() {
-    var st = function (id, has, extra) {
-      var n = $(id); n.textContent = has ? 'Added' : extra || 'Not added';
-      n.classList.toggle('is-on', !!has);
-    };
-    st('tmdbState', settings.tmdbKey, 'Not added: movies can’t be matched');
-    st('tvdbState', settings.tvdbKey);
-    st('acoustState', settings.acoustKey);
-    $('keysDot').hidden = !!settings.tmdbKey;
-    // Forget only shows when there's a key to forget.
-    $('forgetKey').hidden = !settings.tmdbKey; $('forgetTvdb').hidden = !settings.tvdbKey; $('forgetAcoust').hidden = !settings.acoustKey;
-    $('soundState').textContent = settings.acoustKey ? 'On: songs with no useful tags or names are recognised by their sound.' : 'For songs with no useful tags or names. Needs a free AcoustID key.';
-    $('soundBtn').textContent = settings.acoustKey ? 'Change Key' : 'Set Up';
-    var needTvdb = settings.order !== 'tmdb' && !settings.tvdbKey, needTmdb = settings.order === 'tmdb' && !settings.tmdbKey;
-    $('orderNeed').hidden = !needTvdb && !needTmdb;
-    $('orderNeedText').textContent = 'This order needs a ' + (needTvdb ? 'TheTVDB' : 'TMDB') + ' key. Until it’s added, shows are looked up on TVmaze (TheTVDB’s aired order).';
-  }
-  // How the switches change the names, shown as you flip them (the added parts are highlighted).
-  function syncNames() {
-    var esc = function (t) { return String(t).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
-    var show = function (id, p, extras) {
-      var html = esc(p.folder.concat(p.file).join(' / '));
-      extras.forEach(function (x) { if (x) html = html.split(esc(x)).join(' <mark>' + esc(x.trim()) + '</mark>'); });
-      $(id).innerHTML = html;
-    };
-    var q = settings.quality;
-    show('npMovie', P.plexName({ ext: 'mkv' }, { type: 'movie', title: 'Charade', year: 1963, id: 4808 }, { movieIds: settings.movieIds, quality: q ? '1080p BluRay' : '' }),
-      [settings.movieIds && ' {tmdb-4808}', q && ' - 1080p BluRay']);
-    show('npTv', P.plexName({ ext: 'mkv' }, { type: 'episode', show: 'Doctor Who', showYear: 2005, season: 1, episode: 1, episodeTitle: 'Rose', idTag: settings.showIds ? 'tmdb-57243' : '' }, { showYear: settings.showYear, quality: q ? '1080p' : '' }),
-      [settings.showIds && ' {tmdb-57243}', settings.showYear && ' (2005)', q && ' [1080p]']);
-    show('npSong', ShelfMusic.plexName({ title: 'Gold - Greatest Hits', artist: 'ABBA', year: 1992 }, { position: 1, title: 'Dancing Queen', discTotal: 1 }, 'flac', { year: settings.musicYear !== false, safeName: P.safeName }),
-      [settings.musicYear !== false && ' (1992)']);
-  }
-  ['optIds', 'optQuality', 'optShowIds', 'optShowYear', 'optMusicYear'].forEach(function (id) { on(id, 'change', syncNames); });
-  on('optOrder', 'change', syncKeyStates);
-  // Privacy & Data: the full list lives in its own window.
-  function toPrivacy(focusId) {
-    $('settingsSheet').close(); openSheet('privacy');
-    if (focusId) setTimeout(function () { $(focusId).focus(); }, 60);
-  }
-  on('setOpenPrivacy', 'click', function () { toPrivacy(); });
-  on('setForgetLookups', 'click', function () { $('forgetLookups').click(); });
-  on('setErase', 'click', function () { toPrivacy('eraseAll'); });
-
-  // ---------- The app icon's style ----------
-  // Drawn as SVGs here; Shelf's window, taskbar button and shortcuts get the same picture (see appicon.js).
-  var ICON_STYLES = [
-    { id: 'auto', name: 'Automatic', note: 'Matches the look' },
-    { id: 'amber', name: 'Amber', src: 'assets/icon.svg' },
-    { id: 'walnut', name: 'Walnut', src: 'assets/icon-70s.svg' },
-    { id: 'sage', name: 'Sage', src: 'assets/icons/sage.svg' },
-    { id: 'ocean', name: 'Ocean', src: 'assets/icons/ocean.svg' },
-    { id: 'sunset', name: 'Sunset', src: 'assets/icons/sunset.svg' },
-    { id: 'midnight', name: 'Midnight', src: 'assets/icons/midnight.svg' },
-    { id: 'graphite', name: 'Graphite', src: 'assets/icons/graphite.svg' },
-    { id: 'paper', name: 'Paper', src: 'assets/icons/paper.svg' }
-  ];
-  var ICON_SIZES = [16, 24, 32, 48, 64, 256];
-  function iconStyle(id) { return ICON_STYLES.filter(function (x) { return x.id === id; })[0]; }
-  if (!iconStyle(settings.appIcon)) settings.appIcon = 'auto';
-  function iconUsed() { return settings.appIcon === 'auto' ? (settings.theme === 'seventies' ? 'walnut' : 'amber') : settings.appIcon; }
-  (function buildIconPicker() {
-    var box = $('iconPicker');
-    ICON_STYLES.forEach(function (x) {
-      var pic = x.id === 'auto'
-        ? el('span', { class: 'ip-pic ip-auto', 'aria-hidden': 'true' }, [el('img', { src: 'assets/icon.svg', alt: '' }), el('img', { src: 'assets/icon-70s.svg', alt: '' })])
-        : el('span', { class: 'ip-pic', 'aria-hidden': 'true' }, [el('img', { src: x.src, alt: '' })]);
-      box.appendChild(el('button', { type: 'button', class: 'icon-pick', role: 'radio', 'data-icon-pick': x.id, 'aria-checked': 'false', title: x.note || '' },
-        [pic, el('span', { class: 'ip-name', text: x.name })]));
-    });
-    box.addEventListener('click', function (e) { var b = e.target.closest('[data-icon-pick]'); if (b) setAppIcon(b.dataset.iconPick, true); });
-    box.addEventListener('keydown', function (e) {
-      var d = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
-      if (!d) return;
-      e.preventDefault();
-      var ids = ICON_STYLES.map(function (x) { return x.id; });
-      var next = ids[(ids.indexOf(settings.appIcon) + d + ids.length) % ids.length];
-      setAppIcon(next, true); box.querySelector('[data-icon-pick="' + next + '"]').focus();
-    });
-  })();
-  function syncIconPicker() {
-    document.querySelectorAll('[data-icon-pick]').forEach(function (b) {
-      var on = b.dataset.iconPick === settings.appIcon;
-      b.setAttribute('aria-checked', on ? 'true' : 'false'); b.tabIndex = on ? 0 : -1;
-    });
-  }
-  // The same picture as PNGs (for Windows), drawn from the SVG.
-  function iconPngs(src) {
-    return new Promise(function (resolve, reject) {
-      var img = new Image();
-      img.onload = function () {
-        Promise.all(ICON_SIZES.map(function (n) {
-          var c = document.createElement('canvas'); c.width = c.height = n;
-          var g = c.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(img, 0, 0, n, n);
-          return new Promise(function (r) { c.toBlob(function (b) { b.arrayBuffer().then(function (ab) { r([n, new Uint8Array(ab)]); }); }, 'image/png'); });
-        })).then(function (list) { var o = {}; list.forEach(function (x) { o[x[0]] = x[1]; }); resolve(o); }, reject);
-      };
-      img.onerror = function () { reject(new Error('Couldn’t draw the icon.')); };
-      img.width = img.height = 256; img.src = src;
-    });
-  }
-  var iconSent = load('appIconSent', 'amber'); // what Windows was last given (Amber is Shelf's own icon)
-  function setAppIcon(id, fromUser) {
-    if (!iconStyle(id)) id = 'auto';
-    settings.appIcon = id; save('appIcon', id); syncIconPicker();
-    var used = iconUsed();
-    document.documentElement.dataset.icon = used;
-    if (!native.setAppIcon || (used === iconSent && !fromUser)) return;
-    var help = $('iconHelp');
-    iconPngs(iconStyle(used).src).then(function (pngs) { return native.setAppIcon(id, used, pngs); }).then(function (r) {
-      iconSent = used; save('appIconSent', used);
-      if (fromUser) help.textContent = r && r.shortcuts ? 'Done: Shelf’s window, taskbar button and shortcuts use it now. (A pinned taskbar icon may update after you restart Windows.)'
-        : r && r.canShortcuts ? 'Shown in Shelf’s window, on the taskbar and on Shelf’s desktop and Start menu shortcuts.'
-          : 'Shown in Shelf’s window and on the taskbar while Shelf is open.';
-    }).catch(function (e) { if (fromUser) help.textContent = 'Couldn’t change Windows’ icon: ' + e.message; });
-  }
-  setAppIcon(settings.appIcon, false);
   // ---------- Windows: the window's buttons blend into whatever is under them ----------
   // (They're drawn by Windows on a flat colour; Shelf tells it which colour, including the dimming
   // behind an open window, so they never sit on a mismatched box.)
@@ -3681,11 +2252,11 @@
     items = items.filter(function (i) { return !(i.remote && gone[i.remote]); });
     if (selectedId && !itemById(selectedId)) selectedId = null;
     lastOnServer = true; $('undoBar').hidden = false;
-    pushStep({ kind: 'rename' });
+    undo.pushStep({ kind: 'rename' });
     render();
   }
   // After set-aside files were deleted, Undo may have nothing left to undo.
-  function checkUndo() { canUndoAny().then(function (yes) { $('undoBar').hidden = !yes; render(); }); }
+  function checkUndo() { renameUi.canUndoAny().then(function (yes) { $('undoBar').hidden = !yes; render(); }); }
   // For Missing Episodes (missingui.js): the shows in the list with their files, and the shows' episode lists.
   var tvShows = {
     inList: function () {
@@ -3721,5 +2292,5 @@
     scheduleRender();
     return true;
   }
-  window.Shelf = { tv: tvShows, busy: busy, addFiles: addFiles, items: function () { return items; }, selected: function () { return itemById(selectedId); }, swapFile: swapFile, setTheme: setTheme, fakeWindows: fakeWindows, _resolveAll: resolveAll, _work: work, _fixPlexOrder: fixPlexOrder, toast: toast, refresh: scheduleRender, serverChanged: serverChanged, checkUndo: checkUndo, music: music };
+  window.Shelf = { tv: tvShows, busy: busy, addFiles: addFiles, items: function () { return items; }, selected: function () { return itemById(selectedId); }, swapFile: swapFile, setTheme: settingsUi.setTheme, fakeWindows: fakeWindows, _resolveAll: resolveAll, _work: work, _fixPlexOrder: episodeUi.fixPlexOrder, toast: toast, refresh: scheduleRender, serverChanged: serverChanged, checkUndo: checkUndo, music: music };
 })();

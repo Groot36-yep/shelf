@@ -9,7 +9,6 @@
 'use strict';
 
 const fs = require('fs');
-const path = require('path');
 const { spawn } = require('child_process');
 
 /**
@@ -40,7 +39,7 @@ function create(o) {
       if (!o.fpcalc || !fs.existsSync(o.fpcalc)) return resolve(null);
       let out = '', done = false;
       const p = spawn(o.fpcalc, ['-json', '-length', '120', file], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
-      const t = setTimeout(() => { try { p.kill(); } catch (e) {} }, 60000);
+      const t = setTimeout(() => { try { p.kill(); } catch (e) { /* it already ended */ } }, 60000);
       p.stdout.on('data', (d) => { out += d; if (out.length > 200000) p.kill(); });
       const end = () => { if (done) return; done = true; clearTimeout(t); try { const j = JSON.parse(out); resolve(j && j.fingerprint ? { duration: Math.round(j.duration), fingerprint: j.fingerprint } : null); } catch (e) { resolve(null); } };
       p.on('close', end); p.on('error', () => { done = true; clearTimeout(t); resolve(null); });

@@ -42,7 +42,7 @@ const COPY_B = '/srv/disk1/TV/SpongeBob SquarePants {tmdb-387}/Season 02/SpongeB
   await win.waitForLoadState();
   await win.evaluate(() => window.ShelfSend.refresh());
   await win.waitForSelector('#dupesBtn:not([hidden])', { state: 'attached', timeout: 5000 });
-  await win.click('#menuBtn'); await win.click('#dupesBtn');
+  await win.click('#toolsBtn'); await win.click('#dupesBtn');
   await win.waitForSelector('#dupesSheet[open]', { timeout: 20000 });
   const groups = () => win.$$eval('#dpList .dp-group', (gs) => gs.map((g) => ({
     head: g.querySelector('.dp-head').textContent, lost: g.classList.contains('lost'),
@@ -85,7 +85,7 @@ const COPY_B = '/srv/disk1/TV/SpongeBob SquarePants {tmdb-387}/Season 02/SpongeB
   console.log('  ✓ Undo put them back');
 
   // Set them aside again (two-part files this time), then Free Up Space deletes them for good, after asking.
-  await win.click('#menuBtn'); await win.click('#dupesBtn');
+  await win.click('#toolsBtn'); await win.click('#dupesBtn');
   await win.waitForSelector('#dupesSheet[open]', { timeout: 20000 }); await sleep(400);
   await win.click('#dpGo');
   const aside = [ONE + '.shelf-duplicate', ONE_SUB + '.shelf-duplicate', TWO + '.shelf-duplicate', COPY_A + '.shelf-duplicate'];
@@ -94,7 +94,7 @@ const COPY_B = '/srv/disk1/TV/SpongeBob SquarePants {tmdb-387}/Season 02/SpongeB
   srv.files.set('/srv/disk1/TV/Spongebob/Season 4/SpongeBob.SquarePants.4x34.mkv.shelf-original', 500e6); // as after a split there
   srv.dirs.add('/srv/disk1/TV/Spongebob/Season 4');
   await sleep(1500);
-  await win.click('#menuBtn'); await win.click('#spaceBtn');
+  await win.click('#toolsBtn'); await win.click('#spaceBtn');
   await win.waitForSelector('#spaceSheet[open]', { timeout: 20000 }); await sleep(400);
   const rows = await win.$$eval('#spList .dp-file .dp-name', (x) => x.map((n) => n.textContent));
   assert.strictEqual(rows.length, 5, JSON.stringify(rows));

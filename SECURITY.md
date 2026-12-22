@@ -13,14 +13,19 @@ app before use (desktop/fileops.js):
 - Control characters and invisible "direction" characters are removed.
 - Names Windows reserves (`CON`, `NUL`, `COM1` and so on) are made safe.
 - The result must land inside the library folder you chose.
-- A file's type can't be changed (a `.mkv` stays a `.mkv`).
+- A file only gets a new type when Shelf really made it into one (Convert Videos, Make Videos Smaller, songs made
+  smaller). Renaming alone never changes it: a `.mkv` stays a `.mkv`.
 
 **Nothing is ever overwritten.** Moves use an atomic "create only if it doesn't exist" step
-where the drive supports it. Across drives, Shelf copies, checks the size, and only then
-removes the original.
+where the drive supports it. A copy (or a move to another drive) is written under a temporary name (`.shelf-copy-…`),
+put on the drive for real, read back and compared by SHA-256, and only then gets its real name; a move removes the
+original after that. Pulling the plug halfway can leave a temporary file, never a broken video that looks finished.
+Renaming, copying, splitting and converting check that there's room first.
 
-**Undo is careful.** Every change is written to an undo record as it happens (one record per Rename Now; the last
-50 are kept, newest undone first).
+**Undo is careful.** What Shelf is about to do is written down before it starts, and every change is recorded as it
+happens (one record per Rename Now; the last 50 are kept, newest undone first). If Shelf or the computer stops halfway,
+the next start compares that plan with what's really on the drive (desktop/recover.js), so Undo knows every file that
+was already renamed, and temporary files are removed.
 - *Move:* undo only moves a file back if its old spot is still empty.
 - *Copy:* undo only deletes the copy if it still matches the original.
 - *Hard link:* undo only deletes the link if it is still the same file as the original.
@@ -60,9 +65,18 @@ bundled ffmpeg and OCR engine run offline; frames are handled in memory.
   `..`, slashes and line breaks in names are refused.
 - Uploads go to a hidden `.shelf-part` file, are checked (size, plus SHA-256 computed by the server),
   and only then renamed. Existing files are never replaced unless you choose **Replace Them**.
-- The only command Shelf runs on the server is `sha256sum` on a file it just sent, with the path
-  safely quoted. Plex is reached through the SSH connection (to the server's own 127.0.0.1:32400).
+- Shelf runs only these commands on the server, always with the path safely quoted: `sha256sum` (or `shasum` /
+  `openssl dgst`) to fingerprint a file; `dd` to send or fetch a file faster, and `command -v dd` to see if it can;
+  and `truncate` to make room for a hidden `.shelf-part` file of its own. Everything else goes through SFTP, and
+  without any of them Shelf still works, just slower. Plex is reached through the SSH connection (to the server's own 127.0.0.1:32400).
 - The log file never contains file names, paths, hosts' passwords or keys.
+
+**Checking videos changes nothing.** Check Video Health (desktop/health.js, desktop/healthcheck.js) only reads. On the
+server it reads over the same checked SSH connection. Damaged videos are only set aside (renamed, so it can be put
+back) when you pick them and say so.
+
+**Hidden problems are noted.** When Shelf works around a problem, it notes the kind of problem in `startup.log`, never a
+file name or path (desktop/note.js).
 
 **No surprises.** No telemetry, automatic update calls, crash reports or spell-check downloads. Updates are
 checked only when you click **Updates**; a downloaded installer must match the SHA-256 fingerprint GitHub
@@ -72,7 +86,12 @@ its answer is only accepted from that window, so the main window can never appro
 ## Tests
 
 ```
-npm test                         # filename parsing + the file engine on hostile names
+npm test                         # every test without a window, several at once; says which were skipped, and why
+npm run test:window              # every test that clicks through the real app
+npm run lint                     # the linter
+npm run types                    # the type checker (scripts/types-known.txt lists what's fine)
+node tests/crash.test.js         # Shelf stopped halfway through a copy or a rename: nothing broken, Undo complete
+node tests/health.test.js        # damaged, cut-off and half-empty videos are found, good ones never blamed
 xvfb-run -a node tests/app.smoke.js   # end-to-end: pick, match, Rename Now, Undo
 xvfb-run -a node tests/tv.smoke.js    # TV matching: look-alike shows, Season folders, dates, two-part cartoons
 xvfb-run -a node tests/sources.smoke.js   # TheTVDB and TMDB TV lookups
@@ -84,8 +103,9 @@ node tests/plexsend.test.js           # the send queue: checks while sending, St
 xvfb-run -a node tests/send.smoke.js  # the whole setup and send, clicked through in the app
 ```
 
-The Windows build on GitHub runs the safety tests on Windows before building the installer, then
-checks the built app can read a title card and send a file over SSH.
+GitHub runs all of these for every pull request and every change to main (.github/workflows/tests.yml): on Windows, and
+on Linux for the ones that need a real OpenSSH server, where skipping one counts as a failure. The Windows build runs
+the safety tests again before building the installer, then checks the built app can read a title card and send a file over SSH.
 
 ## Reporting a problem
 
