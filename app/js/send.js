@@ -375,7 +375,7 @@
     });
   }
   function startSend(paths, replace, quiet, unchecked) {
-    heldBack = [];
+    heldBack = []; heldReplace = !!replace;
     if (paths) paths.forEach(function (p) { pathState[p] = 'queued'; });
     syncItems(); rerender();
     return native.send(paths, { replace: !!replace, unchecked: !!unchecked }).then(function (r) {
@@ -393,6 +393,7 @@
   // ---------- The tray: what's being sent right now ----------
   var hideTimer = null, last = null;
   var heldBack = []; // [{ path, why }]: videos that looked broken, so they weren't sent
+  var heldReplace = false; // whether that send was replacing files: Send Anyway does the same
   native.onSend(function (m) {
     last = m;
     if (m.code === 'HOST_CHANGED') sv.recheck = true;
@@ -495,7 +496,7 @@
   document.querySelectorAll('#sdReplace button').forEach(function (b) { b.addEventListener('click', function () { sd.replace = b.dataset.replace === '1'; plan(); }); });
   on('sdServer', 'click', function () { $('sendSheet').close(); openServer('ready'); });
   on('sendHeld', 'click', function () {
-    if (window.ShelfHealth) window.ShelfHealth.showHeld(heldBack.slice(), function (paths) { startSend(paths, sd.replace, false, true); });
+    if (window.ShelfHealth) window.ShelfHealth.showHeld(heldBack.slice(), function (paths) { startSend(paths, heldReplace, false, true); });
   });
   on('sdGo', 'click', function () {
     var paths = sd.paths, replace = sd.replace;

@@ -82,11 +82,8 @@ jobs:
           node node_modules/electron/install.js
       # These make their own user, port and host key, so they run as root. Skipping one is a failure here.
       - name: Server and Send to Plex tests
-        env:
-          SHELF_MUST_RUN: server.test,plexsend.test
-        run: sudo -E env "PATH=$PATH" node scripts/test.js server.test plexsend ssh-loopback health crash
+        # (Named one by one: this sudo doesn't pass the rest of the environment on.)
+        run: sudo env "PATH=$PATH" GITHUB_ACTIONS=true SHELF_MUST_RUN=server.test,plexsend.test node scripts/test.js server.test plexsend ssh-loopback health crash
       - name: Send to Plex, clicked through in the app
         if: success() || failure()
-        env:
-          SHELF_MUST_RUN: send.smoke
-        run: sudo -E env "PATH=$PATH" xvfb-run -a node scripts/test.js --window send.smoke
+        run: sudo env "PATH=$PATH" GITHUB_ACTIONS=true SHELF_MUST_RUN=send.smoke xvfb-run -a node scripts/test.js --window send.smoke

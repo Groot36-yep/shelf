@@ -109,7 +109,7 @@ async function until(fn, ms, what) {
       for (const n of names) {
         await until(() => win.evaluate((n) => [...document.querySelectorAll('#brList .br-name')].some((b) => b.textContent === n), n), 8000, 'folder ' + n);
         await win.evaluate((n) => [...document.querySelectorAll('#brList .br-item')].find((b) => b.querySelector('.br-name').textContent === n).click(), n);
-        await until(() => win.evaluate((n) => document.getElementById('brPath').textContent.endsWith('/' + n) && document.getElementById('svBusy').hidden, n), 8000, 'opening ' + n);
+        await until(() => win.evaluate((n) => document.getElementById('brPath').value.endsWith('/' + n) && document.getElementById('svBusy').hidden, n), 8000, 'opening ' + n);
       }
       assert.match(await win.textContent('#brWritable'), /You can save files here/);
       if (kind === 'tv') await shot(win, 'sv-5-browse');
