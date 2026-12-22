@@ -11,56 +11,98 @@ const path = require('path');
 const { spawn } = require('child_process');
 const { Worker } = require('worker_threads');
 const T = require('./cardeye-text.js');
+const { patience, SLOW } = require('./cardeye-patience.js');
 
 const W = 512, H = 384, BYTES = W * H * 3, BATCH = 8;
 const SHORT = 1; // seconds
+const READY = 12000; // ms a graphics card may take to get ready (two to four on a good one)
 // Started by Shelf (Electron's utilityProcess) or by a test (Node's fork).
 const port = process.parentPort;
 const post = (m) => (port ? port.postMessage(m) : process.send(m));
-let nets = null, onGpu = false, setup = null, opened = null;
+let nets = null, setup = null, opened = null;
 
-// A network in a thread of its own (cardeye-net.js) → run(job): { frames } → { boxes }, or { x, shape } → { data, dims }
+// A network in a thread of its own (cardeye-net.js) → { run(job), took, close }. run: { frames } → { boxes }, or { x, shape } →
+// { data, dims }. took: how long a lot of empty frames took, in ms.
 function net(file, shapes, ep) {
   return new Promise((resolve, reject) => {
     const w = new Worker(path.join(__dirname, 'cardeye-net.js'), { workerData: { ort: setup.ort, file, shapes, ep } });
     const waiting = new Map();
     let next = 1;
+    const run = (job) => new Promise((ok, no) => { const id = next++; waiting.set(id, { resolve: ok, reject: no }); w.postMessage(Object.assign({ id }, job)); });
     const fail = (why) => { reject(new Error(why)); for (const p of waiting.values()) p.reject(new Error(why)); waiting.clear(); };
     w.on('error', (e) => fail(e.message));
     w.on('message', (m) => {
       if (m.dead) return fail(m.dead);
-      if (m.ready) return resolve((job, move) => new Promise((ok, no) => { const id = next++; waiting.set(id, { resolve: ok, reject: no }); w.postMessage(Object.assign({ id }, job), move || []); }));
+      if (m.ready) return resolve({ run, took: m.took, close: () => w.postMessage({ close: true }) });
       const p = waiting.get(m.id); waiting.delete(m.id);
       return m.error ? p.reject(new Error(m.error)) : p.resolve(m);
     });
   });
 }
 
-async function open() {
-  const make = async (ep) => {
-    // (Two that find writing: getting pictures ready for the graphics card is work for a processor thread, and one alone kept
-    // the card waiting half the time. Without a graphics card one already uses every core.)
-    const finders = await Promise.all(Array.from({ length: ep === 'dml' ? 2 : 1 }, () => net(setup.det, [[BATCH, 3, H, W]], ep)));
-    const read = await net(setup.rec, T.SHAPES.map((g) => [g.n, 3, 48, g.w]), ep), load = finders.map(() => 0);
-    const find = async (job) => { const i = load.indexOf(Math.min(...load)); load[i]++; try { return await finders[i](job); } finally { load[i]--; } };
-    return { find, read };
+// The networks on the graphics card ('dml') or the processor ('cpu') → { find, read, gpu, lost, close }
+async function make(ep) {
+  const gpu = ep === 'dml';
+  // (Two that find writing: getting pictures ready for the graphics card is work for a processor thread, and one alone kept
+  // the card waiting half the time. Without a graphics card one already uses every core.)
+  const all = await Promise.all([...Array.from({ length: gpu ? 2 : 1 }, () => net(setup.det, [[BATCH, 3, H, W]], ep)), net(setup.rec, T.SHAPES.map((g) => [g.n, 3, 48, g.w]), ep)]);
+  const reader = all.pop(), load = all.map(() => 0), p = patience();
+  // (lost: fails the moment the card is given up on, so whatever waits for it is asked of the processor instead.)
+  let lose = null, watch = null;
+  const lost = new Promise((_, no) => { lose = no; });
+  lost.catch(() => {});
+  const check = () => { const why = gpu && p.over(); if (why) { clearInterval(watch); lose(new Error(why)); } };
+  if (gpu) { watch = setInterval(check, 1000); watch.unref(); }
+  const ask = async (n, job) => { p.asked(); let ms = 0; try { const r = await n.run(job); ms = r.ms; return r; } finally { p.answered(ms); check(); } };
+  return {
+    gpu, lost, took: Math.max(...all.map((n) => n.took)),
+    find: async (job) => { const i = load.indexOf(Math.min(...load)); load[i]++; try { return await ask(all[i], job); } finally { load[i]--; } },
+    read: (job) => ask(reader, job),
+    close: () => { clearInterval(watch); for (const n of [...all, reader]) n.close(); }
   };
+}
+
+async function open() {
   let why = null;
-  if (!setup.cpu) { try { nets = await make('dml'); onGpu = true; } catch (e) { why = String(e && e.message || e); } }
+  if (!setup.cpu) {
+    // (Given up on when it isn't ready in time, or no quicker than the processor. If it's ready after all, it's let go.)
+    let late = false, timer = null;
+    const card = make('dml');
+    card.then((n) => { if (late) n.close(); }, () => {});
+    try {
+      const n = await Promise.race([card, new Promise((_, no) => { timer = setTimeout(() => no(new Error('the graphics card took too long to get ready')), READY); })]);
+      if (n.took > SLOW) { n.close(); throw new Error('the graphics card is too slow (' + n.took + ' ms)'); }
+      nets = n;
+    } catch (e) { late = true; why = String(e && e.message || e); }
+    clearTimeout(timer);
+  }
   if (!nets) nets = await make('cpu');
-  post({ kind: 'ready', gpu: onGpu, why });
+  post({ kind: 'ready', gpu: nets.gpu, why });
+}
+
+// Asked of the graphics card; if it fails or falls behind, this and everything after goes to the processor. (Until the reader
+// is next started: by then the card may have room again.)
+let changing = null;
+async function ask(what, job) {
+  const n = nets;
+  if (!n.gpu) return n[what](job);
+  try { return await Promise.race([n[what](job), n.lost]); } catch (e) {
+    if (!changing) changing = make('cpu').then((c) => { nets = c; n.close(); post({ kind: 'gpu', gpu: false, why: String(e && e.message || e) }); });
+    await changing;
+    return nets[what](job);
+  }
 }
 
 // known: this video's lines read lately. One that looks just the same, in the same place, needn't be read again: a page of
 // credits or a channel's mark stays up for seconds.
 async function readBatch(frames, known) {
-  const { boxes } = await nets.find({ frames: frames.map((f) => f.px) });
+  const { boxes } = await ask('find', { frames: frames.map((f) => f.px) });
   const jobs = [];
   frames.forEach((f, i) => { for (const b of boxes[i]) jobs.push(Object.assign(T.crop(f.px, W, H, b), { f: i, b })); });
   const fresh = [];
   for (const j of jobs) { j.same = known.find((k) => T.sameLine(k, j)); if (!j.same) { fresh.push(j); known.push(j); } }
   known.splice(0, Math.max(0, known.length - 40));
-  await Promise.all(T.groups(fresh).map(async (g) => { const x = T.pack(g), r = await nets.read({ x, shape: g.shape }, [x.buffer]); T.decode(r.data, r.dims, g.jobs); }));
+  await Promise.all(T.groups(fresh).map(async (g) => { const x = T.pack(g), r = await ask('read', { x, shape: g.shape }); T.decode(r.data, r.dims, g.jobs); }));
   for (const j of jobs) if (j.same) { j.text = j.same.text; j.conf = j.same.conf; }
   return frames.map((f, i) => ({ t: f.t, lines: T.lines(jobs.filter((j) => j.f === i)) }));
 }

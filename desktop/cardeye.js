@@ -56,6 +56,7 @@ function start() {
     };
     w.on('message', (m) => {
       if (m.kind === 'ready') { gpu = m.gpu; if (!waiting.size) hold(false); return resolve(m); }
+      if (m.kind === 'gpu') { gpu = m.gpu; return undefined; }
       if (m.kind === 'dead') { dead = m.error; gone(m.error); return w.kill(); }
       const j = waiting.get(m.id);
       if (!j) return undefined;
