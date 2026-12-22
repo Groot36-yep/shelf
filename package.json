@@ -1,7 +1,7 @@
 {
   "name": "shelf",
   "productName": "Shelf",
-  "version": "2.18.0",
+  "version": "3.0.0",
   "description": "Rename your movie and TV files so Plex recognizes them. Private by design.",
   "author": "Groot36-yep",
   "license": "MIT",
@@ -42,7 +42,13 @@
       "!node_modules/ssh2/install.js",
       "!node_modules/ssh2/examples/**",
       "!node_modules/ssh2/test/**",
-      "!node_modules/tweetnacl/{nacl.js,nacl.min.js,nacl-fast.min.js}"
+      "!node_modules/tweetnacl/{nacl.js,nacl.min.js,nacl-fast.min.js}",
+      "!node_modules/onnxruntime-node/bin/napi-v6/{darwin,linux}/**",
+      "!node_modules/onnxruntime-node/bin/napi-v6/win32/arm64/**",
+      "!node_modules/onnxruntime-node/bin/napi-v6/win32/x64/dxcompiler.dll",
+      "!node_modules/onnxruntime-node/{script,lib,node_modules}/**",
+      "!node_modules/onnxruntime-common/{lib,dist/esm}/**",
+      "!node_modules/{adm-zip,global-agent,matcher,serialize-error,type-fest,globalthis,define-properties,define-data-property,es-define-property,es-errors,gopd,has-property-descriptors,object-keys,escape-string-regexp,semver}/**"
     ],
     "directories": {
       "output": "dist",
@@ -93,7 +99,9 @@
       "node_modules/regenerator-runtime/**",
       "node_modules/tesseract.js-core/**",
       "node_modules/wasm-feature-detect/**",
-      "node_modules/zlibjs/**"
+      "node_modules/zlibjs/**",
+      "node_modules/onnxruntime-node/**",
+      "node_modules/onnxruntime-common/**"
     ],
     "npmRebuild": false,
     "electronFuses": {
@@ -113,6 +121,22 @@
       {
         "from": "build/bin/whisper",
         "to": "bin/whisper"
+      },
+      {
+        "from": "node_modules/paddle-ocr-onnx-models/models/ch_PP-OCRv4_det_infer.onnx",
+        "to": "reader/find.onnx"
+      },
+      {
+        "from": "node_modules/paddle-ocr-onnx-models/models/en_PP-OCRv4_rec.onnx",
+        "to": "reader/read.onnx"
+      },
+      {
+        "from": "node_modules/paddle-ocr-onnx-models/LICENSE",
+        "to": "reader/LICENSE-PaddleOCR.txt"
+      },
+      {
+        "from": "build/LICENSE-onnxruntime.txt",
+        "to": "reader/LICENSE-onnxruntime.txt"
       }
     ]
   },
@@ -122,6 +146,7 @@
     "electron-builder": "26.15.3",
     "eslint": "10.17.0",
     "globals": "17.15.1",
+    "paddle-ocr-onnx-models": "0.2.0",
     "playwright": "1.64.1",
     "typescript": "5.9.3"
   },
@@ -129,6 +154,7 @@
     "@tesseract.js-data/eng": "1.0.0",
     "ffmpeg-static": "5.3.0",
     "node-taglib-sharp": "6.0.3",
+    "onnxruntime-node": "1.31.1",
     "ssh2": "1.17.0",
     "tesseract.js": "7.0.0"
   },

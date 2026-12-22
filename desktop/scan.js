@@ -20,6 +20,8 @@ const fsp = fs.promises;
 const { spawn } = require('child_process');
 const hwaccel = require('./hwaccel');
 const { protocolArgs } = require('./ffproto');
+const cardeye = require('./cardeye.js');
+const { fastLook, afterFast } = require('./fastscan.js');
 const {
   onlyBlackAndWhite, pgm, retyped, levelled, letteringLayers, turned, shearedY, maskUsable, makeFrame, scaleFrame,
   fastVariants, frameDiff, opponentMasks, localContrastMask, erodeInk, opponentUnion, polarUnwrap, polarVariants,
@@ -277,6 +279,7 @@ function giveBack(r) {
   } else r.busy = false;
 }
 async function stopOcr() {
+  cardeye.stop();
   clearTimeout(idleTimer); idleTimer = null;
   const old = readers; readers = [];
   // Readings still waiting for a reader are turned away (none starts a new reader after this).
@@ -473,6 +476,25 @@ async function scanFile(file, secs, opts) {
   const live = new Set();
   try { return await scanFileNow(file, secs, opts, live); } finally { await Promise.allSettled([...live]); }
 }
+/* Where part i's card is worth looking for first → { seenAt, winLikely, alsoAt }. */
+function whereFirst(opts, win, i) {
+  // Where this show's first title card was in the videos read before this one (most shows put it in the same
+  // place every time).
+  const seenAt = i === 0 && opts.cardAt != null && opts.cardAt >= win.from && opts.cardAt <= win.from + win.len ? opts.cardAt : null;
+  // Shows with variable cold opens (cards between 2–4 min) don't cluster within ±2 s, so use their learned median zone.
+  const winLikely = seenAt != null ? seenAt : (i === 0 && opts.cardLikely != null && opts.cardLikely >= win.from && opts.cardLikely <= win.from + win.len ? opts.cardLikely : win.likely);
+  // (And the other places it was, at most two: a look at each too.)
+  // (Also where a first card is when nothing has been learned: after one video whose card came late, House Fancy's at 87 s,
+  // the next one looked near 87 s alone and missed Penny Foolish at 46 s.)
+  const alsoAt = [];
+  if (seenAt != null) {
+    (opts.cardAtAlso || []).slice(0, 2).concat(i === 0 ? [win.likely] : []).forEach((t) => {
+      if (t >= win.from && t <= win.from + win.len && Math.abs(t - seenAt) > 6 && !alsoAt.some((o) => Math.abs(o - t) <= 6)) alsoAt.push(t);
+    });
+  }
+  return { seenAt, winLikely, alsoAt };
+}
+
 async function scanFileNow(file, secs, opts, live) {
   const taking = (p) => { live.add(p); p.then(() => live.delete(p), () => live.delete(p)); return p; };
   opts = opts || {};
@@ -489,11 +511,14 @@ async function scanFileNow(file, secs, opts, live) {
   // The quick look (opts.quick, on unless the show's gaps never led to a card): a moment after the silent gaps, before
   // any thumbnails. Once this show's card timing is known, the quick look usually finds the card, so a part's
   // thumbnails are only made if it doesn't; until then they're made meanwhile, as before.
+  const fast = opts.fast ? await fastLook(opts, wins).catch(lost('the fast title-card reader')) : null;
+  if (fast && fast.full) { report(wins.length, 0); return { texts: fast.texts, frames: fast.texts.length, parts: fast.texts.length, quickTried: 0, quickHits: 0, fast: true }; }
   const quick = opts.quick !== false;
   const afterQuiet = [].concat(opts.cardAfterQuiet == null ? [] : opts.cardAfterQuiet);
-  const quietAll = quick ? wins.map((w) => quietGaps(file, w.from, w.len)) : [];
+  const quietAll = quick && !fast ? wins.map((w) => quietGaps(file, w.from, w.len)) : [];
   let quickTried = 0, quickHits = 0;
   const cardHits = []; // every title card found: { t, hit }
+  if (fast) { texts.push(...fast.texts); cardHits.push(...fast.hits); parts = Math.max(parts, fast.texts.length); }
   const heardAt = new Map(); // later cartoons heard clearly whose start was found: part → where it starts
   const creditsLooked = new Set(); // parts whose credits were stepped back from (see readFrameNow)
   // Only make full-window thumbnails lazily when quick look (or learned cardAt) misses, unless already made ahead.
@@ -859,20 +884,8 @@ async function scanFileNow(file, secs, opts, live) {
   for (let i = 0; i < wins.length; i++) {
     if (opts.cancelled && opts.cancelled()) break;
     report(i, 0.02);
-    // Where this show's first title card was in the videos read before this one (most shows put it in the same
-    // place every time).
-    const seenAt = i === 0 && opts.cardAt != null && opts.cardAt >= wins[i].from && opts.cardAt <= wins[i].from + wins[i].len ? opts.cardAt : null;
-    // Shows with variable cold opens (cards between 2–4 min) don't cluster within ±2 s, so use their learned median zone.
-    const winLikely = seenAt != null ? seenAt : (i === 0 && opts.cardLikely != null && opts.cardLikely >= wins[i].from && opts.cardLikely <= wins[i].from + wins[i].len ? opts.cardLikely : wins[i].likely);
-    // (And the other places it was, at most two: a look at each too.)
-    // (Also where a first card is when nothing has been learned: after one video whose card came late, House Fancy's at 87 s,
-    // the next one looked near 87 s alone and missed Penny Foolish at 46 s.)
-    const alsoAt = [];
-    if (seenAt != null) {
-      (opts.cardAtAlso || []).slice(0, 2).concat(i === 0 ? [wins[i].likely] : []).forEach((t) => {
-        if (t >= wins[i].from && t <= wins[i].from + wins[i].len && Math.abs(t - seenAt) > 6 && !alsoAt.some((o) => Math.abs(o - t) <= 6)) alsoAt.push(t);
-      });
-    }
+    if (fast && fast.hits.some((h) => h.part === i)) continue; // read already
+    const { seenAt, winLikely, alsoAt } = whereFirst(opts, wins[i], i);
     let k = 0, found = false, foundHit = null, heardEarly = false;
     runs = null; curBlacks = [];
     const tried = []; // moments a moment after a fade already read for this part
@@ -885,8 +898,13 @@ async function scanFileNow(file, secs, opts, live) {
     // versions each name it (a jumble on an ordinary frame once read as "Spa Day"); else the usual search follows.
     // Automatic Deep Scan follow-up on a part where the normal scan already searched and missed: skip repeating the
     // exact same quickLooks/tryRuns/later/sweep pass and go straight to cached stills + multi-size deep OCR.
-    const skipNormal = !!(opts.deep && opts.followUp && opts.missedParts && opts.missedParts.has(i));
-    curQuiet = !skipNormal && quick ? await quietAll[i] : [];
+    if (fast) {
+      const got = await afterFast(fast.spots[i], i, opts, readFrame);
+      if (got) { found = true; foundHit = got.hit; heardEarly = got.heard; }
+    }
+    // (The same after the fast look and listening: the wide search has nothing they don't, and takes ten times as long.)
+    const skipNormal = !!((fast && !opts.deep) || (opts.deep && opts.followUp && opts.missedParts && opts.missedParts.has(i)));
+    curQuiet = !skipNormal && quick && !found ? await (quietAll[i] || quietGaps(file, wins[i].from, wins[i].len)) : [];
     // DVD/BluRay chapter markers inside this part's window (skipping t < 5 s file start): most TV DVD/BluRay rips
     // place Chapter 1 right at the title card after the cold open / theme song. Probing it first hits on frame 1!
     const winChaps = (opts.chapters || []).filter((c) => c.start >= Math.max(5, wins[i].from) && c.start <= wins[i].from + wins[i].len - 3);
@@ -1243,7 +1261,7 @@ async function scanFileNow(file, secs, opts, live) {
     // cartoon to look for, so stop here. (Before, Shelf searched the rest of the video for one, which was
     // slow and could turn up a false second episode.)
     if (found && opts.fillsVideo && opts.fillsVideo(foundHit)) { parts = i + 1; break; }
-    if (i > 0 && (!found || heardEarly) && !(opts.cancelled && opts.cancelled())) {
+    if (i > 0 && (heardEarly || (!found && !skipNormal)) && !(opts.cancelled && opts.cancelled())) {
       // No visual title card read for this later cartoon (either missed or identified only from dialogue/subtitles):
       // locate the real episode start (black→card→black sandwich, chapter start, or opening credits right around a
       // black fade) so splitting cuts at the exact episode boundary, never inside the previous episode.

@@ -18,7 +18,7 @@ window.ShelfNeeds = function (app) {
   function questionFor(item) {
     if (item.kind === 'track' && !app.dupeIds[item.id]) return music.question(item);
     var v = videoOf(item), c = current(v), name = c ? c.title : item.parsed.title || item.name;
-    var drawer = function (focusSearch) { return function () { select(item.id); openDrawer(); if (focusSearch) setTimeout(function () { $('searchInput').focus(); }, 60); }; };
+    var drawer = function (focusSearch) { return function () { select(item.id); openDrawer(); if (focusSearch) setTimeout(function () { $('searchFold').open = true; $('searchInput').focus(); }, 60); }; };
     if (app.dupeIds[item.id]) {
       var twin = app.items.filter(function (o) { return o !== item && app.dupeIds[o.id] && targetsOf(o).some(function (k) { return targetsOf(item).indexOf(k) >= 0; }); })[0];
       return { title: 'Two files would get the same name', text: (twin ? '“' + twin.name + '” would be named the same. ' : '') + 'Pick a different match for one of them, or take one off the list. Nothing is renamed until it’s settled.',
@@ -53,6 +53,7 @@ window.ShelfNeeds = function (app) {
     return { title: 'Is this ' + label + '?', text: 'Shelf isn’t sure. ' + (item.kind === 'movie' ? 'If it’s right, say so; if not, search for the right one.' : 'Check the episode, and change it if it’s wrong.'),
       actions: [{ label: 'Yes, That’s Right', run: function () { choose(item, item.choice); } }, { label: 'Change…', run: drawer(item.kind === 'movie') }], picks: item.kind === 'episode' };
   }
+  function lift() { $('listWrap').insertBefore($('needs'), $('list').previousElementSibling); }
   function renderNeeds() {
     var box = $('needs'), list = needsList();
     var old = document.querySelector('.row-item.is-asked');
@@ -71,7 +72,7 @@ window.ShelfNeeds = function (app) {
     }
     needsOrder = list.map(function (i) { return i.id; });
     var askedRow = document.querySelector('.row-item[data-id="' + item.id + '"]');
-    if (askedRow) askedRow.classList.add('is-asked');
+    if (askedRow) { askedRow.classList.add('is-asked'); askedRow.after(box); }
     var at = list.indexOf(item), q = questionFor(item), v = videoOf(item);
     var answers = q.actions.slice();
     var paint = function () {
@@ -104,7 +105,7 @@ window.ShelfNeeds = function (app) {
       el('span', { class: 'pos', text: (at + 1) + ' of ' + list.length }),
       el('button', { type: 'button', 'aria-label': 'Next (N)', title: 'Next (N)', onclick: function () { go(1); } }, [svgIcon('M9 6l6 6-6 6')])
     ]);
-    var meta = [item.kind === 'track' ? item.relPath.split('/').slice(-2).join(' / ') : item.name, v.minutes ? Math.round(v.minutes) + ' min' : ''].filter(Boolean).join(' · ');
+    var meta = [item.kind === 'track' ? item.relPath.split('/').slice(-2).join(' / ') : item.name, v.minutes ? Math.round(v.minutes) + ' min' : ''].filter(Boolean).join(', ');
     var changed = needsShownId !== item.id || box.hidden;
     box.replaceChildren(thumb, el('div', { class: 'needs-body' }, [el('div', { class: 'needs-q', text: q.title }), el('div', { class: 'needs-text', text: q.text }),
       el('div', { class: 'needs-foot' }, [el('span', { class: 'needs-file', text: meta, title: item.relPath }), nav].filter(Boolean))]), actions);
@@ -127,10 +128,13 @@ window.ShelfNeeds = function (app) {
   function answerNeeds(k) {
     var a = needsAnswers[k];
     if (!a || $('needs').hidden) return false;
+    // Scrolled out of sight: show it first, so a key never answers a question you can't see.
+    var r = $('needs').getBoundingClientRect(), l = $('list').getBoundingClientRect();
+    if (r.bottom < l.top + 60 || r.top > l.bottom - 40) { $('needs').scrollIntoView({ block: 'center' }); return true; }
     a.run();
     return true;
   }
 
-  return { get needsShownId() { return needsShownId; }, set needsShownId(v) { needsShownId = v; }, needsList: needsList,
+  return { get needsShownId() { return needsShownId; }, set needsShownId(v) { needsShownId = v; }, needsList: needsList, lift: lift,
     renderNeeds: renderNeeds, answerNeeds: answerNeeds };
 };

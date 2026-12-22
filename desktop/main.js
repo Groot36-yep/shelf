@@ -130,14 +130,14 @@ function overlayColors() {
   const dark = nativeTheme.shouldUseDarkColors;
   // Living Room: the buttons sit on the chocolate top bar.
   if (theme === 'seventies') return { color: '#2E1B11', symbolColor: '#F3E2BE', height: 52 };
-  return dark ? { color: '#12100E', symbolColor: '#F3EEE7', height: 52 } : { color: '#F4F1EC', symbolColor: '#1F1A15', height: 52 };
+  return dark ? { color: '#00000000', symbolColor: '#EAF0F4', height: 52 } : { color: '#00000000', symbolColor: '#151C22', height: 52 }; // (see-through: the picked poster's colour runs behind them)
 }
 // The window's own buttons take the colour of whatever is under them (sent by the page).
 let barColor = null;
 function overlayNow() { return Object.assign(overlayColors(), barColor || {}); }
 function windowColor() {
   const dark = nativeTheme.shouldUseDarkColors;
-  return theme === 'seventies' ? (dark ? '#17100B' : '#E8DCC6') : (dark ? '#12100E' : '#F4F1EC');
+  return theme === 'seventies' ? (dark ? '#17100B' : '#E8DCC6') : (dark ? '#1A2027' : '#D3DBE1');
 }
 
 function createWindow() {
@@ -228,7 +228,7 @@ function askConsent(req) {
     const cw = new BrowserWindow({
       parent, modal: !!parent, show: false, frame: false, resizable: false, minimizable: false, maximizable: false,
       fullscreenable: false, skipTaskbar: true, width: CONSENT_W, height: 260, title: 'Shelf',
-      backgroundColor: theme === 'seventies' ? (dark ? '#261A13' : '#FBF5EA') : (dark ? '#2A2A2D' : '#FFFFFF'), roundedCorners: true,
+      backgroundColor: theme === 'seventies' ? (dark ? '#261A13' : '#FBF5EA') : (dark ? '#262E36' : '#FBFCFD'), roundedCorners: true,
       webPreferences: { preload: path.join(__dirname, 'consent-preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true, spellcheck: false, devTools: false }
     });
     let done = false;
@@ -264,6 +264,9 @@ function askConsent(req) {
   });
 }
 
+// A picture nobody waits for any more (a newer one took its place, or the video was closed) isn't a missing one.
+const DROPPED = Buffer.alloc(0);
+const noPicture = (jpg, open) => (jpg === DROPPED || !open ? new Response(null, { status: 204 }) : new Response('', { status: 404 }));
 if (gotLock) app.whenReady().then(() => {
   log('Electron ready');
   Menu.setApplicationMenu(null);
@@ -291,7 +294,7 @@ if (gotLock) app.whenReady().then(() => {
     function next() { while (running < limit && queue.length) { const j = queue.shift(); running++; j.go(); } }
     return function run(slot, job) {
       return new Promise((resolve) => {
-        if (slot) queue.filter((q) => q.slot === slot).forEach((q) => { queue.splice(queue.indexOf(q), 1); q.resolve(Buffer.alloc(0)); });
+        if (slot) queue.filter((q) => q.slot === slot).forEach((q) => { queue.splice(queue.indexOf(q), 1); q.resolve(DROPPED); });
         queue.push({ slot, resolve, go: () => job().then(resolve, () => resolve(Buffer.alloc(0))).finally(() => { running--; next(); }) });
         next();
       });
@@ -436,19 +439,19 @@ if (gotLock) app.whenReady().then(() => {
       const ck = [file, from.toFixed(2), to.toFixed(2), n, w, u.searchParams.get('key') === '1' ? 1 : 0].join('|');
       let jpg = stripCache.get(ck);
       if (jpg) { stripCache.delete(ck); stripCache.set(ck, jpg); } else {
-        jpg = await stripLane(slot, () => open() ? stripJpeg(file, from, to, n, w, u.searchParams.get('key') === '1', tok) : Promise.resolve(Buffer.alloc(0)));
+        jpg = await stripLane(slot, () => open() ? stripJpeg(file, from, to, n, w, u.searchParams.get('key') === '1', tok) : Promise.resolve(DROPPED));
         if (jpg.length) {
           stripCache.set(ck, jpg); stripBytes += jpg.length;
           while (stripCache.size > 60 || stripBytes > 40e6) { const old = stripCache.keys().next().value; stripBytes -= stripCache.get(old).length; stripCache.delete(old); }
         }
       }
-      return jpg.length ? new Response(jpg, { headers: { 'Content-Type': 'image/jpeg', 'Cache-Control': 'max-age=3600' } }) : new Response('', { status: 404 });
+      return jpg.length ? new Response(jpg, { headers: { 'Content-Type': 'image/jpeg', 'Cache-Control': 'max-age=3600' } }) : noPicture(jpg, open());
     }
     if (u.host === 'f') { // one still frame: shelf-media://f/<token>?t=12.5&w=320
       const t = Math.max(0, Number(u.searchParams.get('t')) || 0), w = Math.min(1280, Math.max(64, Number(u.searchParams.get('w')) || 320));
       const slot = /^[a-z]{1,8}$/.test(u.searchParams.get('slot') || '') ? u.pathname + ':' + u.searchParams.get('slot') : null;
-      const jpg = await frameLane(slot, () => open() ? frameJpeg(file, t, Math.round(w / 2) * 2, tok) : Promise.resolve(Buffer.alloc(0)));
-      return jpg.length ? new Response(jpg, { headers: { 'Content-Type': 'image/jpeg', 'Cache-Control': 'no-store' } }) : new Response('', { status: 404 });
+      const jpg = await frameLane(slot, () => open() ? frameJpeg(file, t, Math.round(w / 2) * 2, tok) : Promise.resolve(DROPPED));
+      return jpg.length ? new Response(jpg, { headers: { 'Content-Type': 'image/jpeg', 'Cache-Control': 'no-store' } }) : noPicture(jpg, open());
     }
     if (u.host !== 'v') return new Response('Not found', { status: 404 });
     const remote = splitWin.remoteOpen.get(tok);
@@ -514,7 +517,7 @@ if (gotLock) app.whenReady().then(() => {
     return theme;
   });
   handle('shelf:titleBar', async (color, symbol) => {
-    const hex = /^#[0-9a-f]{6}$/i;
+    const hex = /^#([0-9a-f]{6}|00000000)$/i;
     if (!hex.test(String(color)) || !hex.test(String(symbol))) return false;
     barColor = { color: String(color), symbolColor: String(symbol) };
     if (win && !win.isDestroyed() && process.platform === 'win32') win.setTitleBarOverlay(overlayNow());

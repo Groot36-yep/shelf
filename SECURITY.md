@@ -50,7 +50,10 @@ pins every GitHub Action to an exact commit, and only the final release step can
 
 **Reading inside videos only on request.** Video lengths and title cards are read in the app (not
 the window), only for files you picked, and only after a system prompt that lists the files. The
-bundled ffmpeg and OCR engine run offline; frames are handled in memory.
+bundled ffmpeg and title-card readers run offline; frames are handled in memory. The newer reader (ONNX Runtime
+with PaddleOCR's models, desktop/cardeye*.js) runs in a process of its own, so a graphics driver's crash can't take
+Shelf down. Both come from npm at exact versions, checked against package-lock.json, and their install scripts never run
+in a build.
 
 **Send to Plex is SSH only, and checks who it's talking to** (desktop/server.js, desktop/plexsend.js).
 - The server's host-key fingerprint is shown the first time and pinned. A different fingerprint stops
@@ -105,7 +108,7 @@ xvfb-run -a node tests/send.smoke.js  # the whole setup and send, clicked throug
 
 GitHub runs all of these for every pull request and every change to main (.github/workflows/tests.yml): on Windows, and
 on Linux for the ones that need a real OpenSSH server, where skipping one counts as a failure. The Windows build runs
-the safety tests again before building the installer, then checks the built app can read a title card and send a file over SSH.
+the safety tests again before building the installer, then checks the built app can read a title card (with both readers) and send a file over SSH.
 
 ## Reporting a problem
 

@@ -11,11 +11,42 @@ const probe = require('./probe');
 const P = require('../app/js/parser.js');
 const { lost } = require('./note.js');
 
+const cardeye = require('./cardeye.js');
+const { fastReader } = require('./fastscan.js');
+const hwaccel = require('./hwaccel');
+const loudstart = require('./loudstart');
+// The show's episodes, as the fast look wants them: not the ones a video this short couldn't be.
+function fastList(f, secs, titlesFor, runtimesFor, keysFor, seasonFor) {
+  const mins = runtimesFor.get(f) || [], keys = keysFor.get(f) || [];
+  // (Its real season and number: a two-parter's half is told by the file's own number, and a far-off season is a doubt.)
+  return titlesFor.get(f).map((name, n) => {
+    const [season, number] = String(keys[n] || '').split('x').map(Number);
+    return { name, season: Number.isFinite(season) ? season : 1, number: Number.isFinite(number) ? number : n + 1, runtime: mins[n] || null };
+  }).filter((e) => !P.tooShortFor(e, secs / 60, seasonFor.get(f)));
+}
+
+// 1080p or more: decoding it is worth the graphics card (smaller video is quicker on the processor).
+const bigPicture = (f) => hwaccel.videoInfo(f).then((v) => !!v && v.height >= 1000, () => false);
+// What Shelf asks before it looks inside your videos.
+function question(files, n, where, deep) {
+  if (deep) return {
+    kind: 'deep', ok: 'Deep Scan', title: n(files, 'Deep scan this video for its title cards?', 'Deep scan these # videos for their title cards?'),
+    lead: 'Shelf takes a much closer look at every spot a title card could be, reading each one many ways.',
+    points: where.concat([{ icon: 'clock', text: 'Takes a few minutes per video' }])
+  };
+  return {
+    kind: 'cards', ok: 'Read Title Cards', title: n(files, 'Read this video’s title cards?', 'Read the title cards of # videos?'),
+    lead: 'Shelf reads the words on a few still frames, and for shows that don’t show the episode’s name it listens to the first minutes, to find out which episodes ' + n(files, 'it holds.', 'they hold.'),
+    points: where.concat([{ icon: 'clock', text: cardeye.available() ? 'A second or two per video, longer for the hard ones' : 'About 10–40 seconds per video' }])
+  };
+}
+
 module.exports = function readCards(main) {
   const { askFirst, handle, lastHeard, lastMissed, listener, lookApproved, n, pickedVideos, readLearned, scanner, writeLearned } = main;
 
   // jobs: [{ path, titles: [episode titles of that show] }]. A video on your Plex server (listed by Fix My
   // Plex Library) comes as { remote: its path there, titles } and is read over the SSH connection (remoteread.js).
+  handle('shelf:loudDone', () => loudstart.done());
   handle('shelf:readCards', async (jobs, how) => {
     if (!Array.isArray(jobs)) return {};
     const deep = !!(how && how.deep);
@@ -46,18 +77,10 @@ module.exports = function readCards(main) {
     // The closer look Shelf takes by itself straight after a read you said yes to (for the videos that read didn't
     // recognise) isn't asked about again: you already said Shelf may look inside them. (Deep Scan, when you click
     // it, still asks.) Videos on your server are always asked about.
+    const canFast = (f) => !deep && !onServer.has(f) && cardeye.available();
     const followUp = deep && !!(how && how.followUp) && files.every((f) => !onServer.has(f) && lookApproved.has(f));
-    const yes = followUp ? true : deep
-      ? await askFirst(files, {
-        kind: 'deep', ok: 'Deep Scan', title: n(files, 'Deep scan this video for its title cards?', 'Deep scan these # videos for their title cards?'),
-        lead: 'Shelf takes a much closer look at every spot a title card could be, reading each one many ways.',
-        points: where.concat([{ icon: 'clock', text: 'Takes a few minutes per video' }])
-      })
-      : await askFirst(files, {
-        kind: 'cards', ok: 'Read Title Cards', title: n(files, 'Read this video’s title cards?', 'Read the title cards of # videos?'),
-        lead: 'Shelf reads the words on a few still frames, and for shows that don’t show the episode’s name it listens to the first minutes, to find out which episodes ' + n(files, 'it holds.', 'they hold.'),
-        points: where.concat([{ icon: 'clock', text: 'About 10–40 seconds per video' }])
-      });
+    if (files.some(canFast)) cardeye.start().catch(() => {}); // takes two seconds: ready by the time you've answered
+    const yes = followUp || await askFirst(files, question(files, n, where, deep));
     if (!yes) return null;
     files.forEach((f) => { if (!onServer.has(f)) lookApproved.add(f); }); // you said yes to Shelf looking inside these
     const scan = scanner(); // loaded only when you use it
@@ -213,28 +236,32 @@ module.exports = function readCards(main) {
     // video tool decoding, and reading is mostly the text reader): about a third quicker for a folder of videos.
     // For audio-only shows (MythBusters, Dora), pre-listen to the next video's first chunk in parallel on half the cores.
     // (Videos on this computer only; one on the server is fetched over SSH and read only when it's its turn.)
-    const ahead = new Map(); // file → { secs, stills, loud, preListen }
+    const toMeasure = []; // videos whose loudness is measured once every card is read
+    const ahead = new Map(); // file → { secs, stills, preListen }
     // (Not for a show whose title cards the quick look found in its last video: its thumbnails are seldom needed.)
+    const look = fastReader({ can: canFast, show: (f) => showFor.get(f), big: bigPicture, cancelled: () => main.cardCancel, list: (f, secs) => fastList(f, secs, titlesFor, runtimesFor, keysFor, seasonFor),
+      onRead: (f, secs, part, fr) => { if (fr.pic) send({ kind: 'read', path: f, part, t: fr.t, lines: fr.lines, image: fr.pic }); }, onCard: (f, part, c, pic) => send({ kind: 'card', path: f, part, t: c.t, title: c.entry.name, lines: c.box, image: pic }) });
+    const fastRead = (f, secs) => { const p = look(f, secs); return p && p.catch(lost('the fast title-card reader')); };
     function prepareAhead(f, audioOnly) {
       if (!f || onServer.has(f) || ahead.has(f) || deep) return;
       const sn = seenFor(showFor.get(f));
       const mins = (runtimesFor.get(f) || []).filter((m) => m > 0).sort((a, b) => a - b), usual = mins.length ? mins[mins.length >> 1] : 0;
       const p = probe.duration(f).then((secs) => {
-        const loud = require('./loudstart').measure(f, secs).catch(lost('measuring how loud a video starts'));
         const metaP = subread.probeMeta(f, scan.ffmpegPath()).catch(() => ({ chapters: [], subStream: null }));
         if (audioOnly && canListen) {
           const dur = sn && sn.listened >= 2 && sn.needMore >= 2 ? 120 : 60;
           const lp = metaP.then((meta) => (meta.subStream != null ? { text: '', lines: [], notHeard: true } : listener().listen(f, 0, dur, { threads: parThreads }).catch(() => ({ text: '', lines: [], notHeard: true }))));
-          return { secs, n: 1, loud, metaP, stills: null, preListen: { from: 0, dur, p: lp } };
+          return { secs, n: 1, metaP, stills: null, preListen: { from: 0, dur, p: lp } };
         }
         const n = partsFor(f, secs, usual);
-        // Pre-warm silent gaps (cached by scan.js), chapters/subtitles meta, and loudstart for every local video;
+        if (canFast(f)) return { secs, n, metaP, stills: null, preListen: null, fast: fastRead(f, secs) };
+        // Pre-warm silent gaps (cached by scan.js), and chapters/subtitles meta for every local video;
         // only pre-decode full thumbnails when this show's last video needed them.
         const wins = scan.windowsFor(secs, n);
         const wantQuiet = !(sn && sn.cards >= 3 && !sn.afterQuiet.length);
         if (wantQuiet) wins.forEach((w) => scan.quietGaps(f, w.from, w.len).catch(() => {}));
         const needStills = sn && sn.files >= 1 && sn.cards > 0 && !sn.quickAll;
-        return { secs, n, loud, metaP, stills: needStills ? scan.prepareStills(f, secs, n) : null, preListen: null };
+        return { secs, n, metaP, stills: needStills ? scan.prepareStills(f, secs, n) : null, preListen: null };
       });
       p.catch(() => {});
       ahead.set(f, p);
@@ -300,11 +327,10 @@ module.exports = function readCards(main) {
           const realSeason = new Map(entries.map((e, n) => [e, +String(fk[n] || '').split('x')[0]]));
           const notShort = (e) => !P.tooShortFor({ runtime: e.runtime, season: realSeason.get(e) }, secs / 60, sn0);
           const cardList = entries.filter(notShort), cardNear = near.filter(notShort), cardIn = inSeason && inSeason.filter(notShort);
-          // A loud start (see below), measured meanwhile during the normal pass (Deep Scan keeps the normal pass's result).
-          const loud = src || deep ? Promise.resolve(undefined) : (made && made.loud) || require('./loudstart').measure(f, secs).catch(lost('measuring how loud a video starts'));
           // The next video's still moments (or first audio chunk on audio-only shows), prepared meanwhile.
           const audioOnlyNext = skipCards || (seen.files >= 1 && seen.cards === 0 && seen.heard > 0);
-          prepareAhead(files[i + 1], audioOnlyNext);
+          // (The fast look goes well ahead: one video that takes longer never leaves it waiting.)
+          for (let k = 1; k <= (canFast(f) && !audioOnlyNext ? 60 : 1); k++) prepareAhead(files[i + k], audioOnlyNext);
           const missedParts = deep && followUp ? lastMissed.get(f) || null : null;
           // Listening metadata prepared up front so scanFile can try listening for a missed later cartoon before
           // running the expensive 360 s "later" search and 66-frame sweep (reusing the result so we never listen twice).
@@ -323,17 +349,17 @@ module.exports = function readCards(main) {
           const canDialogue = canListen || meta.subStream != null;
           const hearList = canDialogue ? titles.map((name, k) => ({ name, about: abouts[k] || '', key: keys[k] || '', season: +String(keys[k] || '').split('x')[0] || 0, number: k + 1 })) : null;
           const triedListen = new Set(), earlyHeard = [];
-          const tryListenPart = !canDialogue || deep || skipCards ? null : async (part, subsOnly) => {
+          const tryListenPart = !canDialogue || deep || skipCards ? null : async (part, subsOnly, soon) => {
             if (main.cardCancel || triedListen.has(part) || describedNow() < 0.3) return false;
             const winCount = scan.windowsFor(secs, nParts).length;
-            if (winCount <= 1 || partsIn(secs, usual) === 1) return false;
+            if (!soon && (winCount <= 1 || partsIn(secs, usual) === 1)) return false;
             const from = Math.max(0, (secs * part) / winCount - 20);
             const partEnd = Math.min(secs || Infinity, (secs * (part + 1)) / winCount);
             if (!subsOnly) { triedListen.add(part); send({ kind: 'listen', path: f, index: i, total: files.length, part }); }
             const nearName = sn0 != null && sn0 > 0 ? seen.seasons.filter((n) => Math.abs(n - sn0) <= 1) : seen.seasons;
             const favour = sn0 != null && sn0 > 0 ? (seen.heard >= 2 ? nearName.concat(sn0) : [sn0]) : seen.heard >= 2 ? seen.seasons : null;
             let m = null;
-            try { m = await hear(src ? src.url : f, from, hearList, secs, favour, seen, null, { namedKey: namedFor.get(f) || null, subStream: meta.subStream, partEnd, multiPart: true, subsOnly: !!subsOnly }); } catch (e) { return false; }
+            try { m = await hear(src ? src.url : f, from, hearList, secs, favour, seen, null, { namedKey: namedFor.get(f) || null, subStream: meta.subStream, partEnd, multiPart: winCount > 1, subsOnly: !!subsOnly }); } catch (e) { return false; }
             if (!m && subsOnly) return false;
             triedListen.add(part);
             let hm = lastHeard.get(f); if (!hm) { hm = new Map(); lastHeard.set(f, hm); }
@@ -372,6 +398,8 @@ module.exports = function readCards(main) {
             // Skip late 4..9 min visual fallback on shows already known to have no readable cards (audio-only shows).
             skipLate: seen.files >= 2 && seen.cards === 0 && seen.heard > 0,
             isMatch: (texts) => P.matchCardText(texts, cardList, cardNear, showFor.get(f), cardIn, notTitle),
+            // The fast look (fastscan.js), begun while the videos before this one were read.
+            fast: skipCards ? null : made ? made.fast : fastRead(f, secs),
             // How long the list says an episode is (a shorter one than usual leaves room for another cartoon after it).
             minutesOf: (hit) => (hit && hit.entry && hit.entry.runtime) || null,
             // An episode as long as the video (give or take the credits), and clearly longer than the show's usual one:
@@ -465,7 +493,7 @@ module.exports = function readCards(main) {
           out[f] = { secs, parts, texts: r.texts, notTitle: usualOnScreen(seen) };
           // A loud start (the Nickelodeon logo before a SpongeBob episode): where it is and how much to turn it down,
           // for Rename Now. (Videos on this computer; about a second each.)
-          if (!src && !deep && !main.cardCancel) out[f].loudStart = await loud;
+          if (!src && !deep) toMeasure.push([f, secs]);
         } catch (e) {
           out[f] = { secs, error: String(e.message || e).slice(0, 200) };
         } finally {
@@ -476,6 +504,7 @@ module.exports = function readCards(main) {
       }
     }
     send({ kind: 'queue', paths: files, total: files.length });
+    if (canFast(files[0])) prepareAhead(files[0], false); // (first in line, before the ones after it)
     try {
       if (!someOnServer) await readAll(null);
       else {
@@ -493,6 +522,7 @@ module.exports = function readCards(main) {
         }
       }
     } finally {
+      if (!main.cardCancel) loudstart.later(toMeasure, (f, loudStart) => send({ kind: 'loud', path: f, loudStart }));
       scan.stopOcrSoon(); // kept ready for a minute, in case you read more
       send({ kind: 'end', total: files.length, stopped: main.cardCancel });
     }

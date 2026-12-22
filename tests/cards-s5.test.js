@@ -101,6 +101,19 @@ check('names numbered another way: the cartoon "it aired with" is asked about, n
   assert.ok(P.nameWasOff(resolve('SpongeBob SquarePants S05E13E14.mkv', 23.5, cards([0, 45, ['To Love A PaTty']], [1, 697, ['Brean oF FrEchH Cau-DwARD']]))));
   assert.ok(!P.nameWasOff(resolve('SpongeBob SquarePants S05E29E30.mkv', 23.5, one)));
 });
+check('two files of a season misnamed: one with no card, known only by its name, is asked about', () => {
+  const at = (n) => LIST.find((e) => e.season === 5 && e.number === n);
+  const parsed = (n, title) => ({ season: 5, episode: n, episodeTitle: title });
+  const read = (n, title, real) => ({ parsed: parsed(n, title), looked: true, r: { how: 'card', sure: true, nameOff: n !== real, entries: [at(real)] } });
+  const bare = { parsed: parsed(29, at(29).name), looked: true, r: { how: 'title', sure: true, note: '', entries: [at(29)] } };
+  const last = (files) => P.doubtNames(files, LIST).pop();
+  assert.ok(!last([read(1, at(1).name, 7), read(2, at(2).name, 8), bare]).sure);
+  assert.match(last([read(1, at(1).name, 7), read(2, at(2).name, 8), bare]).note, /only by its file name/);
+  // One could be a slip; right titles with numbers of their own say nothing against titles; and not looked at yet is not doubted.
+  assert.ok(last([read(1, at(1).name, 7), read(2, at(2).name, 2), bare]).sure);
+  assert.ok(last([read(1, at(7).name, 7), read(2, at(8).name, 8), bare]).sure);
+  assert.ok(last([read(1, at(1).name, 7), read(2, at(2).name, 8), Object.assign({}, bare, { looked: false })]).sure);
+});
 check('a special named by a release as season 0, with its exact title: that episode, even a short title', () => {
   // TMDB lists "Ugh" as S03E36 (24 minutes); the release named it "S00E04 - Ugh". The whole title, and no other episode
   // with it: a match strong enough to move seasons, however short.

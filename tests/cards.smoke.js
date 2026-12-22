@@ -79,7 +79,8 @@ function fakeEpisode(file, secs, cards) {
   let sawBusy = false;
   for (let i = 0; i < 900; i++) {
     await sleep(200);
-    if (!sawBusy) sawBusy = await win.isVisible('#activity');
+    // (On the reading screen, which says how far along it is; the note in the top bar would only say it twice.)
+    if (!sawBusy) sawBusy = await win.isVisible('#reader') && /\d/.test(await win.textContent('#readerCount')) && !(await win.isVisible('#activity'));
     if (await win.evaluate(() => window.Shelf.items().every((x) => x.cards) && document.getElementById('activity').hidden)) break;
   } // up to 3 min on a busy machine
   assert.ok(sawBusy, 'Shelf showed it was working');

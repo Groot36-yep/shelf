@@ -134,6 +134,9 @@ const blank = (t, bg) => `drawbox=enable='between(t,${t},${t + 4})':color=${bg}:
 
   // ---- One episode, or more: always yours to say, right in the side panel ----
   assert.strictEqual(await win.getAttribute('#epCount button[data-count=more]', 'aria-pressed'), 'true');
+  // (You picked it, so the corrections are folded away: one click opens them, and they stay open as you use them.)
+  assert.strictEqual(await win.evaluate(() => document.getElementById('epFix').open), false, 'folded once you chose');
+  await win.click('#epFix > summary');
   await win.click('#epCount button[data-count=one]'); await sleep(600);
   s = await item();
   assert.deepStrictEqual(s.ep.slice(0, 2), [6, null], 'one episode');

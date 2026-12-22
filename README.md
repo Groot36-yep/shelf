@@ -83,13 +83,14 @@ the episodes, cuts and title-card marks; everything you changed there is also on
 Shelf never reads a video's contents on its own. These buttons are always there for TV videos, and
 each one shows a prompt naming the files first:
 
-- **Read Title Cards** (top bar) reads the title cards of every TV video in the list. It finds the moments where the picture holds
-  still and reads the text there with an OCR engine built into Shelf, then compares it with the
-  show's real episode titles, and notes how long each video is. On 36 real SpongeBob title cards it identified 30 and got none wrong (**Deep Scan**, in a file's details, finds
-  more of the hard ones, and for any it can't read you can **mark the title card yourself**);
-  when it isn't sure it says so instead of guessing. Everything happens on your computer: nothing is
-  uploaded or downloaded, and no pictures are saved. Takes roughly 15–30 seconds per video
-  (Deep Scan: 1–3 minutes; Shelf does it by itself for the videos Read Title Cards couldn’t recognise).
+- **Read Title Cards** (top bar) reads the title cards of every TV video in the list. Two small neural
+  networks built into Shelf find and read the writing in the picture, on your graphics card if it can (any DirectX 12
+  one) or on the processor if not. Shelf compares it with the show's real episode titles, and notes how long each video
+  is. When it isn't sure it says so instead of guessing, and for a card it can't read you can **mark the title card
+  yourself**. Everything happens on your computer: nothing is uploaded or downloaded, and no pictures are saved.
+  A cartoon with title cards takes a second or two per video from an SSD with a graphics card, about 4 without one,
+  and longer from a hard disk. A show with no cards takes longer, because Shelf listens to it instead.
+  (**Deep Scan**, in a file's details, looks harder at one video.)
 - It knows what isn't a title card: a sign in the picture (the Krusty Krab's) or a channel logo can look a little like a
   title, so a rough reading has to show the word that tells that title apart ("Plate" for The Krusty Plate, not just
   "Krusty", which is in 14 SpongeBob titles), and a title of short words ("Pat No Pay") counts only when it's read on
@@ -355,7 +356,8 @@ app/              the window: index.html, styles, parsing (js/parser.js), lookup
                   missing episodes (js/missing.js, the counting; js/missingui.js, its sheet), Convert Videos (js/convertui.js),
                   Check Video Health (js/healthui.js), and what they all share (js/util.js)
 desktop/          main.js (window + security; what each window asks for is in readcards.js, splitwindow.js, convertwindow.js,
-                  musicwindow.js and recutwindow.js), scan.js + scanpics.js (reading title cards), preload.js (the small bridge), fileops.js (the only code that touches files),
+                  musicwindow.js and recutwindow.js), fastscan.js (reading title cards: where to look, and when it's settled), cardjudge.js (which episode a card names),
+                  cardeye.js (the reader; cardeye-worker, -net and -text are its own process), scan.js + scanpics.js (the older reader, for what that one can't settle), preload.js (the small bridge), fileops.js (the only code that touches files),
                   server.js + plexsend.js (Send to Plex over SSH), transfer.js (Server Files), health.js + healthcheck.js (Check Video Health),
                   safecopy.js + space.js + recover.js (checked copies, room on the drive, picking up after a crash), showcheck.js (a show's files on the server, for Missing Episodes),
                   tags.js (music tags), musicbrainz.js (album lookups), videoconvert.js (Convert Videos: measuring and making)
@@ -382,6 +384,9 @@ Music information is provided by [MusicBrainz](https://musicbrainz.org) (CC0), a
 [node-taglib-sharp](https://github.com/benrr101/node-taglib-sharp) (LGPL-2.1).
 
 Shelf is not affiliated with Plex Inc.
+
+Title cards are read with [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)'s models (Apache License 2.0), run by
+[ONNX Runtime](https://github.com/microsoft/onnxruntime) (MIT). Their licenses are installed with Shelf, in `resources\reader`.
 
 ## License
 

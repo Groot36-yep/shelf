@@ -49,5 +49,11 @@
   function shelf() { return root.Shelf || null; }
   function toast(m, ms) { if (shelf() && shelf().toast) shelf().toast(m, ms); }
 
-  root.ShelfUtil = { $: $, el: el, why: why, plain: plain, eta: eta, base: base, clock: clock, count: count, shelf: shelf, toast: toast };
+  /** fn(item, its place) for each of a list, a few (n) at a time; done when all are. (fn takes care of its own failures.) */
+  function pool(list, n, fn) {
+    var k = 0, lane = function () { var i = k++; return i < list.length ? Promise.resolve(fn(list[i], i)).then(lane) : null; };
+    return Promise.all(Array.from({ length: Math.min(n, list.length) }, function () { return Promise.resolve().then(lane); }));
+  }
+
+  root.ShelfUtil = { $: $, el: el, why: why, plain: plain, eta: eta, base: base, clock: clock, count: count, shelf: shelf, toast: toast, pool: pool };
 })(typeof window !== 'undefined' ? window : globalThis);

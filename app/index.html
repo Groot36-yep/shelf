@@ -12,6 +12,7 @@
 <meta name="description" content="Shelf renames your movie and TV files so Plex recognizes them. Matches with TMDB, TheTVDB or TVmaze.">
 <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="css/styles.css">
+<link rel="stylesheet" href="css/stage.css">
 <link rel="stylesheet" href="css/theme-70s.css">
 <link rel="stylesheet" href="css/motion.css">
 <link rel="stylesheet" href="css/transfer.css">
@@ -20,6 +21,7 @@
 </head>
 <body>
 <div class="app" id="app">
+  <div class="room" aria-hidden="true"><canvas id="roomGlow" width="192" height="80"></canvas></div>
 
   <!-- Top bar: find, filter, the few things you do, and one menu for the rest. You drag the window by it. -->
   <header class="topbar" id="topbar">
@@ -82,7 +84,7 @@
   </div>
 
   <div class="stage" id="stage">
-  <!-- Your shows (and movies), one line each: pick one to see just its files. -->
+  <!-- Your shows, films and albums, standing on the shelf: pick one to see just its files (js/stripui.js). -->
   <nav class="shows" id="shows" aria-label="Shows" hidden></nav>
 
   <main class="main">
@@ -91,7 +93,8 @@
         <span class="card c1"></span><span class="card c2"></span>
         <span class="card c3"><svg viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z"/></svg></span>
       </div>
-      <h2>Add your movies, shows and music</h2>
+      <div class="drop-say">
+      <h2>Put something on the shelf</h2>
       <p>Shelf works out what each file is, from a movie to an album’s edition, and gives it the exact name and folder Plex expects. Messy file names are fine.</p>
       <div class="drop-actions">
         <button class="btn btn-primary" type="button" id="chooseFiles" title="Ctrl+O">Choose Files…</button>
@@ -99,35 +102,34 @@
       </div>
       <button class="link-btn" type="button" id="sampleBtn">Or try it with some example file names</button>
       <span class="drop-hint">You can also drop files or folders anywhere on this window.</span>
+      </div>
     </section>
 
     <section class="list-wrap" id="listWrap" hidden>
+      <!-- The screen: the picture Shelf is reading right now, with the words it reads (kept in memory only). -->
+      <div class="reader" id="reader" hidden role="status" aria-live="polite" aria-label="Reading title cards">
+        <div class="reader-view" aria-hidden="true">
+          <canvas id="readerA"></canvas><canvas id="readerB"></canvas>
+          <div class="reader-idle"><i></i></div>
+          <div class="reader-words" id="readerWords"></div>
+          <span class="reader-time" id="readerTime"></span>
+        </div>
+        <div class="reader-body">
+          <div class="reader-head"><strong id="readerTitle">Reading title cards</strong><span class="reader-count" id="readerCount"></span></div>
+          <div class="reader-title" id="readerBig"></div>
+          <div class="reader-step" id="readerStep"></div>
+          <div class="reader-file" id="readerFile"></div>
+          <div class="reader-track"><i id="readerFill"></i></div>
+        </div>
+        <button class="reader-stop" type="button" id="readerStop" title="Stop after this video">Stop</button>
+        <div class="reader-found" id="readerFound" aria-hidden="true"></div>
+      </div>
       <!-- The one thing that needs you right now, as a plain question with its answers (keys 1–4). -->
-      <div class="needs" id="needs" hidden></div>
+      <div class="needs" id="needs" role="group" aria-label="Question about this file" hidden></div>
       <div class="list-head" aria-hidden="true">
         <span id="listHeadFirst">Episode</span><span>Becomes</span><span>Known by</span><span>Your file</span>
       </div>
       <div class="list" id="list" role="listbox" aria-label="Files" tabindex="0"></div>
-      <!-- Live title-card reader: shows the frame Shelf is reading right now (kept in memory only). -->
-      <div class="reader" id="reader" hidden role="status" aria-live="polite" aria-label="Reading title cards">
-        <div class="reader-glow" aria-hidden="true"></div>
-        <div class="reader-view" aria-hidden="true">
-          <canvas id="readerA"></canvas><canvas id="readerB"></canvas>
-          <div class="reader-idle"><i></i><i></i><i></i><i></i><i></i><i></i></div>
-          <div class="reader-beam"></div>
-          <div class="reader-corners"><i></i><i></i><i></i><i></i></div>
-          <span class="reader-time" id="readerTime"></span>
-          <svg class="reader-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
-        </div>
-        <div class="reader-body">
-          <div class="reader-head"><strong id="readerTitle">Reading title cards</strong><span class="reader-count" id="readerCount"></span></div>
-          <div class="reader-file" id="readerFile"></div>
-          <div class="reader-step" id="readerStep"></div>
-          <div class="reader-found" id="readerFound"></div>
-          <div class="reader-track"><i id="readerFill"></i></div>
-        </div>
-        <button class="reader-stop" type="button" id="readerStop" title="Stop after this video">Stop</button>
-      </div>
     </section>
 
     <!-- Sending to your Plex server: always visible while it works, even with the list cleared. -->
@@ -166,8 +168,6 @@
         <div class="insp-card-head"><span class="section-label" id="inspEpLabel">Episode</span><span class="ep-badge" id="inspEpBadge"></span></div>
         <div class="ep-card" id="inspEpList"></div>
         <button class="link-btn ep-add" type="button" id="epAdd" data-opens-browser="1" hidden>+ Add Another Episode</button>
-        <!-- One-click answers worked out from the show's own episode list (keys 1–4). -->
-        <div class="ep-quick" id="epQuick" hidden role="group" aria-labelledby="epQuickLabel"><span class="ep-quick-k" id="epQuickLabel">Or is it…</span><div class="ep-quick-list" id="epQuickList"></div></div>
         <p class="ep-why" id="inspEpWhy"></p>
         <div class="insp-card-foot">
           <button class="pill small-pill" type="button" id="checkEps" title="Play the video to see which episode it is: change it, mark its title card, or split it into one file per episode">Inspect…</button>
@@ -179,13 +179,19 @@
           <button class="pill small-pill" type="button" id="splitNow" title="Give each episode its own file. Shelf finds the black, silent gap between them; nothing is cut until Rename Now.">Split into 2 Files</button>
           <button class="link-btn" type="button" id="splitByHand" title="Open the video and place the cuts yourself">Split by Hand…</button>
         </div>
-        <!-- Always yours to set: one episode, or more than one (a correction you rarely need, so it comes last). -->
+        <!-- Corrections: open while Shelf isn't sure, folded away when it is (see foldFor in app.js). -->
+        <details class="insp-more ep-fix" id="epFix">
+        <summary>Not right? Change it</summary>
+        <!-- One-click answers worked out from the show's own episode list (keys 1–4). -->
+        <div class="ep-quick" id="epQuick" hidden role="group" aria-labelledby="epQuickLabel"><span class="ep-quick-k" id="epQuickLabel">Or is it…</span><div class="ep-quick-list" id="epQuickList"></div></div>
+        <!-- Always yours to set: one episode, or more than one. -->
         <div class="ep-holds"><span class="ep-holds-k" id="epHoldsLabel">Holds</span>
         <div class="segmented small ep-count" role="group" aria-label="This file holds" id="epCount">
           <button type="button" data-count="one" aria-pressed="true" title="The whole video is one episode">One Episode</button>
           <button type="button" data-count="more" aria-pressed="false" title="The video holds two or more episodes (for example two cartoons)">Two or More</button>
         </div>
         </div>
+        </details>
       </section>
       <p class="insp-note" id="inspNote" hidden></p>
       <!-- A song: the album edition it's on, and its tags now → after (see musicui.js). -->
@@ -204,8 +210,10 @@
           <span class="section-label" id="inspCandLabel">Which show is this?</span>
           <div class="group" id="inspCands" role="radiogroup" aria-label="Possible matches"></div>
         </div>
+        <details class="insp-more" id="searchFold">
+        <summary id="searchFoldLabel">Wrong show? Search by name</summary>
         <form class="insp-section" id="searchForm">
-          <label class="section-label" for="searchInput" id="searchLabel">Not the right one? Search by name</label>
+          <label class="section-label" for="searchInput" id="searchLabel">Search by name</label>
           <div class="search-row">
             <div class="search">
               <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
@@ -217,6 +225,7 @@
             </select>
           </div>
         </form>
+        </details>
       </div>
       <details class="insp-more" id="inspMore">
         <summary>More about this file</summary>
@@ -1466,6 +1475,7 @@
 <script src="js/editor.js"></script>
 <script src="js/updatesui.js"></script>
 <script src="js/readerui.js"></script>
+<script src="js/stripui.js"></script>
 <script src="js/settingsui.js"></script>
 <script src="js/reviewui.js"></script>
 <script src="js/undoui.js"></script>

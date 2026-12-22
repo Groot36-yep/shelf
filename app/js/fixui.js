@@ -172,12 +172,11 @@ window.ShelfFix = function (app) {
       if (!yes) { toast('Cancelled. Nothing was split.'); return; }
       undo.remember('Split All');
       var job = busy('Finding where to split: 1 of ' + list.length + '…'), done = 0, pieces = 0, failed = 0;
-      return list.reduce(function (p, v, k) {
-        return p.then(function () {
-          job.set('Finding where to split: ' + (k + 1) + ' of ' + list.length + '…');
-          return autoSplit(v, episodeRows(v), true).then(function (ok) { if (ok && v.split) { done++; pieces += v.split.pieces.length; } }, function () { failed++; });
-        });
-      }, Promise.resolve()).then(function () {
+      // (One at a time from the server: they share its one connection.)
+      return window.ShelfUtil.pool(list, list.every(function (v) { return v.fullPath; }) ? 4 : 1, function (v, k) {
+        job.set('Finding where to split: ' + (k + 1) + ' of ' + list.length + '…');
+        return autoSplit(v, episodeRows(v), true).then(function (ok) { if (ok && v.split) { done++; pieces += v.split.pieces.length; } }, function () { failed++; });
+      }).then(function () {
         job.done(); render();
         toast((done ? 'Will split ' + done + (done === 1 ? ' file' : ' files') + ' into ' + pieces + ' episodes when you rename. Check any of them with Edit Split…' : 'Nothing was split.') + (failed ? ' Couldn’t find where to split ' + countOf(failed, 'video') + '.' : ''));
       });

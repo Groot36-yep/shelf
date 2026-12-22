@@ -105,7 +105,7 @@
     var w = (s || '?').replace(/^(the|a|an)\s+/i, '').split(/\s+/).filter(Boolean);
     return ((w[0] || '?')[0] + (w[1] ? w[1][0] : '')).toUpperCase();
   }
-  var TINTS = ['#F0C27E', '#E7A27C', '#D9C29C', '#C3C98F', '#E3B49A', '#D8B57E', '#B9C29A'];
+  var TINTS = ['#8FB9D1', '#9FC7B6', '#DCC884', '#C9ABCD', '#E3A897', '#ABB8E2', '#BCC994'];
   function tintFor(s) { var h = 0; for (var i = 0; i < (s || '').length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return TINTS[Math.abs(h) % TINTS.length]; }
   var shownPosters = {};
   function posterNode(cls, url, label) {
@@ -606,6 +606,7 @@
       // One special cut into two files: the half without the title card, and "pt1" and "pt2" for the two of them.
       // (Videos only, each with its own length: a subtitle goes by its video's.)
       var asFiles = function () { return group.map(function (i, gi) { return { parsed: i.parsed, minutes: i.parsed.isVideo ? i.minutes || null : null, looked: Array.isArray(i.cards), split: !!i.split, r: results[gi] }; }); };
+      P.doubtNames(asFiles(), list).forEach(function (r, gi) { if (!group[gi].manualEp) results[gi] = r; });
       P.findOtherHalves(asFiles(), list).forEach(function (h, gi) { if (h && !group[gi].manualEp && !group[gi].split) results[gi] = h; });
       var partOf = P.partsOf(asFiles(), list);
       group.forEach(function (i, gi) {
@@ -750,7 +751,7 @@
       if (ce && v.fullPath && native.cardFrame) {
         var kt = el('span', { class: 'kthumb', 'aria-hidden': 'true' });
         kc.replaceChild(kt, kc.firstChild);
-        episodeUi.cardFrame(v, ce.card, 120).then(function (url) { if (url) kt.appendChild(el('img', { src: url, alt: '' })); });
+        episodeUi.cardFrame(v, ce.card, 240).then(function (url) { if (url) kt.appendChild(el('img', { src: url, alt: '' })); });
       }
       return kc;
     }
@@ -799,7 +800,7 @@
     });
   }
   // What the list shows: the filter (All / Needs you), the show picked on the left, and what you typed in Find.
-  var showFilter = 'all', findText = '';
+  var findText = '';
   function findHay(i) {
     if (i.kind === 'track') return (i.name + ' ' + i.relPath + ' ' + music.hay(i)).toLowerCase();
     var v = videoOf(i), c = current(v), ep = v.episode;
@@ -808,7 +809,7 @@
   function shownItems() {
     return items.filter(function (i) {
       if (filter !== 'all' && !needsReview(i)) return false;
-      if (showFilter !== 'all' && shelfKey(i) !== showFilter) return false;
+      if (strip.picked !== 'all' && shelfKey(i) !== strip.picked) return false;
       return !findText || findHay(i).indexOf(findText) >= 0;
     });
   }
@@ -927,32 +928,12 @@
     get scanning() { return scanning; }
   });
 
-  // ---------- Shows on the left: pick one to see just its files ----------
-  function renderShows() {
-    var nav = $('shows'), all = shelves(items);
-    if (showFilter !== 'all' && !all.some(function (s) { return s.key === showFilter; })) showFilter = 'all';
-    nav.hidden = all.length < 2;
-    $('stage').classList.toggle('one-show', showFilter !== 'all' || all.length === 1);
-    if (nav.hidden) return;
-    var line = function (key, swatch, name, sub, count, attn) {
-      var on = showFilter === key;
-      return el('button', { type: 'button', class: 'show-item', 'aria-current': on ? 'true' : 'false', 'data-show': key, title: name,
-        onclick: function () { if (showFilter === key) return; showFilter = key; render(); entrance(); } }, [
-        swatch,
-        el('span', { class: 'show-text' }, [el('span', { class: 'show-name', text: name }), el('span', { class: 'show-sub' + (attn ? ' attn' : ''), text: sub })]),
-        attn ? el('span', { class: 'show-dot', 'aria-label': attn + ' need you' }) : el('span', { class: 'show-count', text: String(count) })
-      ]);
-    };
-    var subFor = function (its) {
-      var a = its.filter(needsReview).length, busy = its.some(function (i) { return i.status === 'matching' || i.status === 'pending'; });
-      return a ? a + (a === 1 ? ' needs you' : ' need you') : busy ? 'Looking up…' : its.length + (its.length === 1 ? ' file' : ' files');
-    };
-    var attnAll = items.filter(needsReview).length;
-    var hasMusic = all.some(function (s) { return isAlbum(s.key); });
-    nav.replaceChildren.apply(nav, [el('span', { class: 'shows-k', text: hasMusic ? 'Your library' : 'Your shows' }),
-      line('all', el('span', { class: 'show-swatch all', 'aria-hidden': 'true' }, [svgIcon(['M4 7h16', 'M4 12h16', 'M4 17h10'])]), 'All files', subFor(items), items.length, attnAll)]
-      .concat(all.map(function (s) { return line(s.key, shelfPoster(s, 'show-swatch'), shelfTitle(s), subFor(s.items), s.items.length, s.items.filter(needsReview).length); })));
-  }
+  // ---------- The shelf at the top (js/stripui.js) ----------
+  var strip = window.ShelfStrip({
+    $: $, current: current, el: el, entrance: entrance, isAlbum: isAlbum, music: music, needsReview: needsReview, render: render,
+    settings: settings, shelfPoster: shelfPoster, shelfTitle: shelfTitle, shelves: shelves, svgIcon: svgIcon, videoOf: videoOf,
+    get items() { return items; }
+  });
 
   // ---------- Motion (see css/motion.css) ----------
   // One-shot animations with the Web Animations API: they keep running when the list re-places a row on
@@ -1008,6 +989,7 @@
       groups.push(findText ? el('div', { class: 'all-clear' }, [el('b', { text: 'Nothing matches “' + $('findInput').value.trim() + '”' }), el('span', { text: 'Try part of the file name, the show, or an episode title.' })])
         : el('div', { class: 'all-clear' }, [el('span', { class: 'check' }, [svgIcon('M5 12.5l4.5 4.5L19 7.5')]), el('b', { text: 'Nothing needs you' }), el('span', { text: 'Every file here is ready to rename.' })]));
     }
+    needsUi.lift(); // (the question stands in the list, on its file: out of the way while the rows are placed again)
     list.replaceChildren.apply(list, groups);
   }
   function rowNode(item) {
@@ -1075,13 +1057,20 @@
   }
   on('inspClose', 'click', closeDrawer);
 
+  // A fold in the drawer: open when it's needed, and left as you put it while you're on the same file.
+  function foldFor(id, item, needed) {
+    var fold = $(id), now = item.id + (needed ? '!' : '');
+    if (fold.dataset.state === now) return;
+    fold.dataset.state = now; fold.open = needed;
+  }
+
   function renderInspector() {
     var item = itemById(selectedId);
     if (!item) drawerOpen = false;
     $('inspector').hidden = !item || !drawerOpen;
     if (!item || !drawerOpen) return;
     var isTrack = item.kind === 'track';
-    $('inspMusic').hidden = !isTrack; $('searchForm').hidden = isTrack;
+    $('inspMusic').hidden = !isTrack; $('searchFold').hidden = isTrack;
     if (isTrack) { renderTrackInspector(item); return; }
     var c = current(item);
     var title = c ? c.title : (item.parsed.title || item.name);
@@ -1166,11 +1155,12 @@
           : how === 'half' ? 'No title card in this video. The file next to it has it, and only part of the episode: this is most likely the other half.'
           : how === 'length' ? 'Read Title Cards couldn’t identify a title card or dialogue here — suggested by the video’s length. Try Deep Scan or Inspect… to check.'
           : 'Read Title Cards couldn’t identify a title card or dialogue here — falling back to the file name. Try Deep Scan or Inspect… to check the video.')
-        : why + (iss || sure || how === 'split' || how === 'manual' || how === 'card' || how === 'heard' ? '' : src0.segmented ? ' To be sure, use Read Title Cards or Deep Scan.' : ' Not sure? Check Episodes… shows you the video.');
+        : why + (iss || sure || how === 'split' || how === 'manual' || how === 'card' || how === 'heard' ? '' : src0.segmented ? ' To be sure, use Read Title Cards or Deep Scan.' : ' Not sure? Inspect… shows you the video.');
       $('inspEpWhy').className = 'ep-why' + (!scanMissed && /^✓|^✂/.test(why) ? ' is-sure' : '');
       var badge = $('inspEpBadge');
       badge.textContent = iss ? 'Needs a look' : src0.split ? 'Split' : scanMissed && how !== 'title' && how !== 'half' ? 'No card found' : /^✓/.test(why) ? 'Sure' : 'Probably';
       badge.className = 'ep-badge ' + (iss || (scanMissed && how !== 'title') ? 'warn' : /^✓|^✂/.test(why) ? 'ok' : 'maybe');
+      foldFor('epFix', item, !/^✓|^✂/.test(why) || !!iss || scanMissed);
       $('checkEps').hidden = !canLook(src0) || !src0.parsed.isVideo;
       $('checkEps').textContent = src0.split ? 'Edit Split…' : 'Inspect…';
       $('checkEps').disabled = scanning;
@@ -1273,6 +1263,8 @@
     episodeUi.renderSound(item);
 
     $('searchKind').value = item.kind;
+    $('searchFoldLabel').textContent = !c ? 'Search by name' : 'Wrong ' + (item.kind === 'movie' ? 'movie' : 'show') + '? Search by name';
+    foldFor('searchFold', item, !c || item.status === 'review' && !showEp);
     var si = $('searchInput');
     if (document.activeElement !== si) si.value = '';
     si.placeholder = item.parsed.title ? 'e.g. ' + item.parsed.title : 'Movie or show name';
@@ -1362,13 +1354,13 @@
     if (has) {
       stx.appendChild(el('b', { text: ready.toLocaleString() }));
       stx.appendChild(document.createTextNode(' ready'));
-      if (review) { stx.appendChild(document.createTextNode(' · ')); stx.appendChild(el('span', { class: 'attn', text: review.toLocaleString() + (review === 1 ? ' needs you' : ' need you') })); }
+      if (review) { stx.appendChild(document.createTextNode(' · ')); stx.appendChild(el('button', { type: 'button', class: 'attn', title: 'Go to the next one (N)', onclick: nextToCheck, text: review.toLocaleString() + (review === 1 ? ' needs you' : ' need you') })); }
     }
     document.querySelectorAll('#filterSeg button').forEach(function (b) { b.setAttribute('aria-pressed', b.dataset.filter === filter ? 'true' : 'false'); });
     paintDest();
 
-    if (has) { renderShows(); renderList(); needsUi.renderNeeds(); renderInspector(); }
-    else { drawerOpen = false; $('inspector').hidden = true; $('shows').hidden = true; $('needs').hidden = true; showFilter = 'all'; }
+    if (has) { strip.render(); renderList(); needsUi.renderNeeds(); renderInspector(); }
+    else { drawerOpen = false; $('inspector').hidden = true; $('shows').hidden = true; $('needs').hidden = true; strip.picked = 'all'; strip.render(); }
     if (window.ShelfSend) window.ShelfSend.paint();
   }
 
@@ -1440,7 +1432,13 @@
     on('pickLib', 'click', function () {
       native.pickLibrary().then(function (lib) { if (lib) { $('libPath').textContent = lib; $('libPath').classList.remove('is-empty'); $('openLib').hidden = false; $('renameNow').disabled = !renameUi.readyItems().length; libPath = lib; paintDest(); } });
     });
+    // (Videos just read may still be having their loudness measured: a second or two.)
     on('renameNow', 'click', function () {
+      var b = $('renameNow');
+      b.disabled = true;
+      (native.loudDone ? native.loudDone() : Promise.resolve()).then(function () { b.disabled = false; renameNow(); });
+    });
+    function renameNow() {
       var ready = renameUi.readyItems();
       var real = ready.filter(function (i) { return i.fullPath && !i.remote; });
       var onServer = ready.filter(function (i) { return i.remote; });
@@ -1501,7 +1499,7 @@
       }).catch(function (err) {
         toast(plainError(err, 'Renaming failed.'));
       }).then(function () { stop(); btn.disabled = false; renameUi.prepareRename(); });
-    });
+    }
     // Files on your Plex server: renamed there in one go, then Plex rescans.
     function renameOnServer(list) {
       var byRemote = {};
@@ -1753,6 +1751,9 @@
   }
   function itemByPath(p) { return items.filter(function (i) { return i.fullPath ? i.fullPath === p : i.remote === p; })[0] || null; }
 
+  // How loud a video starts comes a little after its title cards.
+  if (native.onLoudStart) native.onLoudStart(function (p, q) { var it = itemByPath(p); if (it) it.loudStart = q; });
+
   // ---------- The live reader (js/readerui.js) ----------
   var readerUi = window.ShelfReader({
     $: $, el: el
@@ -1816,6 +1817,8 @@
       if (p.kind === 'start' && it) { it.scan = 'reading'; it.scanFrac = 0; }
       if (p.kind === 'start') { readerUi.reader.file(p.file || (it && it.name) || '', p.index, p.total); if (it) setTimeout(function () { followRow(it.id); }, 160); }
       if (p.kind === 'step' && it) it.scanFrac = p.frac;
+      if (p.kind === 'read') { readerUi.reader.read(p, it && it.name); return; }
+      if (p.kind === 'card') { readerUi.reader.card(p, it); return; }
       if (p.kind === 'peek') { readerUi.reader.peek(p); return; }
       if (p.kind === 'found') { titlesFound++; if (p.path) foundPaths[p.path] = 1; readerUi.reader.found(p); return; }
       if (p.kind === 'listen') { readerUi.reader.listen(p); return; }
@@ -1827,7 +1830,6 @@
         var r = p.result || {};
         if (r.secs) it.minutes = r.secs / 60;
         if (r.texts) { it.cards = r.texts; it.cardParts = r.parts; read++; }
-        if (r.texts && r.loudStart !== undefined) it.loudStart = r.loudStart || null;
         // The show's usual words on screen, as learned so far (the latest know the most): all its videos' readings are
         // judged again without them, so a credit read as a title earlier in this scan doesn't come back.
         if (Array.isArray(r.notTitle) && current(it)) notTitles[showIdKey(current(it))] = r.notTitle.filter(function (w) { return typeof w === 'string'; }).slice(0, 200);
@@ -1916,9 +1918,9 @@
     if (!todo.length) return null;
     var done = 0, failed = 0;
     setScanStatus('Finding where to split ' + todo.length + (todo.length === 1 ? ' video…' : ' videos…'));
-    return todo.reduce(function (p, v) {
-      return p.then(function () { return fixUi.autoSplit(v, v.episode.entries, true).then(function (ok) { if (ok) done++; }, function () { failed++; }); });
-    }, Promise.resolve()).then(function () {
+    return window.ShelfUtil.pool(todo, 4, function (v) {
+      return fixUi.autoSplit(v, v.episode.entries, true).then(function (ok) { if (ok) done++; }, function () { failed++; });
+    }).then(function () {
       var couldnt = failed ? ' Couldn’t find where to split ' + countOf(failed, 'other video') + '.' : '';
       if (done) toast('Split ' + done + (done === 1 ? ' video' : ' videos') + ' into one file per episode (their title cards were read clearly). Check All shows each cut.' + couldnt);
       else if (failed) toast('Couldn’t find where to split ' + countOf(failed, 'video') + '. Try Split by Hand… in its details.');
@@ -1999,7 +2001,7 @@
     if (/^[1-9]$/.test(e.key)) {
       var n = Number(e.key) - 1, sel = itemById(selectedId);
       // With the details open, the keys pick from its "Or is it…" answers; otherwise they answer the Needs-you card.
-      if (drawerOpen && sel && !$('epQuick').hidden && $('epBrowser').hidden && fixUi.usePick(sel, n)) { e.preventDefault(); return; }
+      if (drawerOpen && sel && !$('epQuick').hidden && $('epFix').open && $('epBrowser').hidden && fixUi.usePick(sel, n)) { e.preventDefault(); return; }
       if (needsUi.answerNeeds(n)) e.preventDefault();
       return;
     }
@@ -2225,7 +2227,8 @@
     var key = hex + (lum > 0.55 ? 'd' : 'l');
     if (key === lastBar) return;
     lastBar = key;
-    barSink(hex, lum > 0.55 ? '#1d1d1f' : '#f2f2f7');
+    // (See-through in the slate look: the picked poster's colour runs behind them. Living Room's bar is one flat colour.)
+    barSink(document.documentElement.dataset.theme === 'seventies' ? hex : '#00000000', lum > 0.55 ? '#1d1d1f' : '#f2f2f7');
   }
   var barQueued = false;
   function queueTitleBar() { if (barQueued) return; barQueued = true; requestAnimationFrame(function () { barQueued = false; syncTitleBar(); setTimeout(syncTitleBar, 380); }); }

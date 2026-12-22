@@ -57,8 +57,9 @@ Shelf's prompt listing those files, where you choose OK or Cancel. (The closer l
 after a read, for the videos it couldn't recognise, covers only videos you just said yes to; you can turn it off in
 Settings → TV.)
 
-- **Read Title Cards** and **Deep Scan** read each video's running time and decode still moments of
-  the video in memory and reads the words on them with an OCR engine that ships inside Shelf. No
+- **Read Title Cards** and **Deep Scan** read each video's running time and decode moments of
+  the video in memory and read the words on them with a reader that ships inside Shelf, on your graphics card or
+  processor. The frames Shelf shows you while it reads are only ever in memory too. No
   pictures are written to disk, nothing is uploaded, and no data is downloaded for it.
 - **Split…** asks before opening a video, then plays it inside Shelf (only that one file, through a
   private one-time link that stops working when the window closes) and reads it to suggest a cut.

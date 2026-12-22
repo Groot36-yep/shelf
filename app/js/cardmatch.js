@@ -426,9 +426,9 @@
   }
   // Opening credits ("Story by Jon Colton Barry", "Storyboards by …", "Created by …") are read on the frames around a
   // title card. Their words aren't part of any title, and "Story" or "Written" in them made titles like "Bee Story"
-  // seem read: from the credit's first word to the end of its line is left out. (OCR slips: "Storvbsards By".)
+  // seem read: from the credit's first word to the end of its line is left out. (Slips: "Storvbsards By".)
   var CREDIT_LINE = /\b(?:s[tr][o0er]r[a-z]*|brery|writ[a-z]*|direct[a-z]*|creat[a-z]*|develop[a-z]*|produc[a-z]*|teleplay|music|animat[a-z]*|supervis[a-z]*|executive|starring|voices?)\b[^\n]{0,30}?\bb[yv]\b[^\n]*/gi;
-  function dropCredits(x) { return String(x || '').replace(CREDIT_LINE, ' '); }
+  function dropCredits(x) { return String(x || '').replace(CREDIT_LINE, ' ').replace(/\bst[o0e]r[vyi]\s?b[o0a][a-z]{1,4}s?\b[^\n]*/gi, ' '); } // ("Storyboard directors Casey…": no "by", read as "Karate Star")
   // What one video read on screen besides its titles (credits that slip past the above, a logo, the channel's mark):
   // the words of its readings that aren't in the titles found in it, each once. Those read like this in many of a
   // show's videos are its usual words (matchCardText's notTitle). (Words of 4 letters or more: shorter ones are mostly
