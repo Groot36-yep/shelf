@@ -650,8 +650,6 @@ if (gotLock) app.whenReady().then(() => {
     return askConsent(Object.assign({}, req, { files: files.map((f) => path.basename(f)) }));
   }
   const n = (files, one, many) => (files.length === 1 ? one : many.replace('#', files.length));
-
-
   // Videos you agreed Shelf may look inside (to read title cards), this session only. For these,
   // Shelf can also show you the frame of a title card it read, and find where to split.
   const lookApproved = new Set();
@@ -761,6 +759,8 @@ if (gotLock) app.whenReady().then(() => {
   const whisperDir = () => (app.isPackaged ? path.join(process.resourcesPath, 'bin', 'whisper') : (global.__shelfWhisperDir || path.join(__dirname, '..', 'build', 'bin', 'whisper')));
   const listener = () => listenerMade || (listenerMade = require('./listen').create({ whisperDir: whisperDir(), ffmpeg: scanner().ffmpegPath() }));
   handle('shelf:canListen', async () => listener().ready());
+  // ---- What's on videos named by a disc (readdisc.js) ----
+  require('./readdisc')({ askFirst, handle, lookApproved, n, pickedVideos, get win() { return win; }, get cardCancel() { return cardCancel; }, set cardCancel(v) { cardCancel = v; } });
   // ---- Read Title Cards (readcards.js) ----
   require('./readcards')({
     askFirst, handle, lastHeard, lastMissed, listener, lookApproved, n, pickedVideos, readLearned, scanner, writeLearned,

@@ -216,6 +216,13 @@
       return tmdbRequest('/movie/' + id, {}, key).then(function (j) { return j && j.id ? [tmdbToCandidate(j)] : []; });
     }).then(byId);
   }
+  // How long a movie is, in minutes (0 when TMDB doesn't say).
+  function movieRuntime(id, key) {
+    id = parseInt(id, 10);
+    if (!key || !(id > 0)) return Promise.resolve(0);
+    return remembered('tmdb:runtime:' + id, searchDays, function () { return tmdbRequest('/movie/' + id, {}, key).then(function (j) { return [Number(j && j.runtime) || 0]; }); })
+      .then(function (r) { return r[0] || 0; });
+  }
   // A movie named by its IMDb id ("The Matrix (1999) {imdb-tt0133093}"): TMDB's find, no search needed.
   function movieByImdb(imdb, key) {
     imdb = String(imdb || '').toLowerCase();
@@ -473,6 +480,7 @@
     searchShowsFor: searchShowsFor,
     showByIdFor: showByIdFor,
     movieById: movieById,
+    movieRuntime: movieRuntime,
     movieByImdb: movieByImdb,
     getEpisodeList: getEpisodeList,
     testTvdbKey: testTvdbKey,

@@ -98,6 +98,8 @@ contextBridge.exposeInMainWorld('shelfNative', {
   musicSound: (paths) => ipcRenderer.invoke('shelf:musicSound', Array.isArray(paths) ? paths.map(String) : []),
   musicSoundReady: () => ipcRenderer.invoke('shelf:musicSoundReady').then((x) => x === true),
   readCards: (jobs, how) => ipcRenderer.invoke('shelf:readCards', jobs, { deep: !!(how && how.deep), followUp: !!(how && how.followUp) }),
+  // What's written on the screen in videos named by a disc (readdisc.js): → { path: { secs, frames } }, or null when you said no
+  readDisc: (paths) => ipcRenderer.invoke('shelf:readDisc', Array.isArray(paths) ? paths.map(String) : []),
   canListen: () => ipcRenderer.invoke('shelf:canListen'),
   // A show's episode order in Plex (its key in Plex; 'tmdb' | 'tvdb' | 'tvdbdvd').
   plexShowOrder: (showKey, want) => ipcRenderer.invoke('shelf:plexShowOrder', String(showKey), String(want)),

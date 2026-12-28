@@ -11,6 +11,14 @@ Where things stand, and what's left to do. Newest first.
 - **Accuracy on shows nobody tuned for**: Phineas and Ferb seasons 2–4 are kept aside for this (65 of 67 right, but their
   file names were already good). Don't tune against them. Still to do: a few more shows, with file names that don't help.
 
+## Done (3.1.0)
+- **Videos copied off a DVD or Blu-ray.** Their names come from the disc ("title_t00.mkv", "C1_t00.mkv") and say nothing.
+  **Read Title Cards** now reads the title on the screen, looks the movie up on TMDB and checks its length. When it isn't
+  sure, it asks. About 10 seconds per video.
+- **Reels of trailers are set aside.** A disc's trailers go in the movie's Trailers folder, where Plex lists them as its
+  extras. If Shelf got it wrong, click "It's Not Trailers" in the file's details.
+- Names like "title t00" are no longer looked up on TMDB as if they were films.
+
 ## Done (3.0.0)
 - **A new look.** Your shows are posters on a shelf, and the window takes on their colours. Questions open right under the
   file they're about, and a Needs You view gathers them. The Living Room look is restyled to match. Nothing was removed.

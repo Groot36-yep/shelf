@@ -83,6 +83,9 @@ the episodes, cuts and title-card marks; everything you changed there is also on
 Shelf never reads a video's contents on its own. These buttons are always there for TV videos, and
 each one shows a prompt naming the files first:
 
+- **Videos copied off a disc** ("title_t00.mkv", "C1_t00.mkv"): Read Title Cards reads the words on the screen in the first
+  ten minutes, looks the title up on TMDB and checks the movie's length. A reel of trailers goes in the movie's `Trailers`
+  folder, where Plex shows it as an extra. (Videos on this PC. For TV episodes on a disc, search for the show by name.)
 - **Read Title Cards** (top bar) reads the title cards of every TV video in the list. Two small neural
   networks built into Shelf find and read the writing in the picture, on your graphics card if it can (any DirectX 12
   one) or on the processor if not. Shelf compares it with the show's real episode titles, and notes how long each video

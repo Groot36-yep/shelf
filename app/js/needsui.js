@@ -27,6 +27,8 @@ window.ShelfNeeds = function (app) {
     if (item.status === 'error' && item.needsKey) return { title: 'Movies need a TMDB key', text: 'It’s free from themoviedb.org and takes a minute. Shelf keeps it encrypted on this PC and only ever sends it to TMDB.',
       actions: [{ label: 'Add a Key…', run: function () { app.settingsUi.openSettings('keys', 'keyInput'); } }] };
     if (item.status === 'error') return { title: 'Couldn’t look up “' + (item.parsed.title || item.name) + '”', text: 'Check that this PC is online, then try again.', actions: [{ label: 'Try Again', run: retryFailed }] };
+    var disc = item.status === 'nomatch' ? app.discUi().question(item, drawer(true)) : null;
+    if (disc) return disc;
     if (item.status === 'nomatch') return { title: 'Shelf couldn’t find “' + (item.parsed.title || item.name) + '”', text: 'Search for it by name. A typo or an extra word in the file name is the usual reason.',
       actions: [{ label: 'Search by Name…', run: drawer(true) }] };
     if (item.showAmbiguous && !item.confirmed) {
