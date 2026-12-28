@@ -181,6 +181,7 @@
   }
 
   // ---------- Items ----------
+  var discUi; // (made below, with the other parts of the window)
   function makeItem(name, relPath, size, fullPath, parents) {
     var folders = Array.isArray(parents) ? parents.map(String) : String(relPath || '').split('/').slice(0, -1);
     var parsed = P.parsePath(name, folders);
@@ -191,11 +192,15 @@
       kind: music ? 'track' : parsed.kind === 'episode' ? 'episode' : 'movie',
       status: ok ? 'pending' : 'skipped',
       error: ok ? '' : 'Not a video, song or subtitle file',
-      candidates: [], choice: 0, confirmed: false, episode: null
+      candidates: [], choice: 0, confirmed: false, episode: null,
+      disc: parsed.kind !== 'episode' && window.ShelfDisc.isDiscName(name) // named by the disc it was copied from: says nothing (discui.js)
     };
   }
 
-  function current(item) { return item.candidates[item.choice] || null; }
+  function current(item) {
+    var movie = item.extraOf ? discUi.mainOf(item) : null; // (trailers go with their movie)
+    return movie ? current(movie) : item.candidates[item.choice] || null;
+  }
 
   function matchFor(item) {
     var c = current(item);
@@ -225,6 +230,7 @@
 
   function plexFor(item) {
     if (item.kind === 'track') return music.plexName(item);
+    if (item.extraOf) { var movie = discUi.mainOf(item); return movie ? discUi.plexFor(item, plexFor(movie)) : null; }
     var m = matchFor(item);
     if (!m) return null;
     return P.plexName(item.parsed, m, { movieIds: settings.movieIds, showYear: settings.showYear || m.needsYear, quality: qualityFor(item) });
@@ -250,6 +256,7 @@
   }
   function isReady(item) { return readyBase(item) && !dupeIds[item.id]; }
   function readyBase(item) {
+    if (item.extraOf) { var movie = discUi.mainOf(item); return item.status === 'matched' && !!movie && movie.kind === 'movie' && (movie.status === 'done' || readyBase(movie)); }
     if (item.split && (item.status === 'matched' || item.status === 'review')) return true; // you chose how to split it
     var v = item.linkTo && linkedVideo(item);
     if (v && v.split) return item.status !== 'done' && subSplittable(item) && readyBase(v); // cut along with its video
@@ -395,6 +402,9 @@
     item.status = 'matching'; item.error = ''; item.confirmed = false;
     scheduleRender();
     var parsed = item.parsed;
+    if (query) { item.handSearched = true; item.extraOf = item.reel = null; }
+    var onDisc = query ? null : discUi.match(item);
+    if (onDisc) return onDisc;
     if (!query && item.kind === 'movie' && parsed.altTv && !item.triedTv) {
       item.triedTv = true;
       var alt = parsed.altTv;
@@ -719,6 +729,8 @@
       var ok = doneHow === 'card' || doneHow === 'heard';
       return k(ok ? 'card' : 'attn', [el('span', { class: 'check-pop', text: doneHow === 'card' ? 'Title card' : doneHow === 'heard' ? 'Heard' : 'No card found' })]);
     }
+    var disc = item.status !== 'done' && discUi.known(item);
+    if (disc) return k(disc[0], [disc[1]], disc[2]);
     if (dupeIds[item.id] && item.status !== 'done') return k('attn', ['Same name'], 'Another file would get this name too');
     switch (item.status) {
       case 'pending': case 'matching': return el('span', { class: 'known wait' }, [el('span', { class: 'spinner', 'aria-hidden': 'true' }), 'Looking up']);
@@ -843,6 +855,8 @@
       // Not known yet which episode: the file's own name tells these rows apart (the show is in the heading).
       return { code: v.parsed.season != null ? 'S' + pad2(v.parsed.season) + ' · ?' : '?', name: item.name, quiet: true };
     }
+    if (item.extraOf && c) return { code: '↳ Extras', name: 'Trailers, with ' + c.title, sub: true };
+    if (item.disc && !c) return { code: '', name: item.name, quiet: true };
     var year = c && c.year ? c.year : v.parsed.year;
     return { code: year ? String(year) : '', name: c ? c.title : v.parsed.title || item.name, quiet: true };
   }
@@ -850,6 +864,7 @@
   function reasonFor(item) {
     if (item.kind === 'track') return dupeIds[item.id] ? 'Another file would get the same name.' : music.reasonFor(item);
     if (item.status === 'error') return item.needsKey ? 'Movies need a free TMDB key: add one in Settings.' : 'Couldn’t look this up. Try Again in the top bar.';
+    if (item.status === 'nomatch' && item.disc && item.error) return item.error;
     if (item.status === 'nomatch') return 'Couldn’t find it. Open it to search by name.';
     if (dupeIds[item.id]) return 'Another file would get the same name.';
     if (!needsReview(item)) return '';
@@ -1030,7 +1045,7 @@
   // ---------- Needs you: the one thing to settle (js/needsui.js) ----------
   var needsUi = window.ShelfNeeds({
     $: $, EASE_IN: EASE_IN, EASE_OUT: EASE_OUT, P: P, canLook: canLook, choose: choose, current: current,
-    displayOrder: displayOrder, el: el, epCode: epCode, itemById: itemById, listFor: listFor, move: move, music: music,
+    discUi: function () { return discUi; }, displayOrder: displayOrder, el: el, epCode: epCode, itemById: itemById, listFor: listFor, move: move, music: music,
     needsReview: needsReview, openDrawer: openDrawer, pad2: pad2, retryFailed: retryFailed, review: review,
     rowParts: rowParts, select: select, settings: settings, svgIcon: svgIcon, targetsOf: targetsOf, videoOf: videoOf,
     get items() { return items; }, get selectedId() { return selectedId; }, get dupeIds() { return dupeIds; },
@@ -1073,7 +1088,7 @@
     $('inspMusic').hidden = !isTrack; $('searchFold').hidden = isTrack;
     if (isTrack) { renderTrackInspector(item); return; }
     var c = current(item);
-    var title = c ? c.title : (item.parsed.title || item.name);
+    var title = c ? c.title : item.disc ? item.name : (item.parsed.title || item.name);
 
     var poster = $('inspPoster');
     poster.textContent = ''; poster.removeAttribute('style');
@@ -1173,7 +1188,7 @@
       $('deepScan').disabled = scanning || item.status === 'done';
     }
     // The problem card.
-    var iss1 = showEp ? episodeUi.issueFor(item) : null, issBox = $('inspIssue');
+    var iss1 = showEp ? episodeUi.issueFor(item) : discUi.issue(item), issBox = $('inspIssue');
     if (dupeIds[item.id]) {
       var twin = items.filter(function (o) { return o !== item && dupeIds[o.id] && targetsOf(o).some(function (k) { return targetsOf(item).indexOf(k) >= 0; }); })[0];
       iss1 = { kind: 'same', title: 'Two files would get this name',
@@ -1192,7 +1207,7 @@
     var facts = $('inspFacts');
     facts.textContent = '';
     function fact(k, v) { facts.appendChild(el('div', { class: 'fact' }, [el('span', { text: k }), typeof v === 'string' ? el('span', { text: v }) : v])); }
-    fact('Type', item.parsed.isSubtitle ? 'Subtitle' : item.kind === 'episode' ? 'TV Episode' : 'Movie');
+    fact('Type', item.parsed.isSubtitle ? 'Subtitle' : item.kind === 'episode' ? 'TV Episode' : item.extraOf ? 'Trailers' : 'Movie');
     if (c) {
       var link = c.url ? el('a', { href: c.url, target: '_blank', rel: 'noopener noreferrer', referrerpolicy: 'no-referrer', text: c.source }) : el('span', { text: c.source });
       fact('Source', el('span', {}, [link]));
@@ -1337,11 +1352,11 @@
     if (ready !== lastReady && lastReady >= 0 && ready) hop(rb);
     lastReady = ready;
     // Reading title cards: in the top bar whenever there are TV videos (not only when Shelf thinks it's needed).
-    var tvVids = tvVideos();
-    $('autoMode').hidden = !tvVids.length;
+    var tvVids = tvVideos(), discs = discUi.toRead();
+    $('autoMode').hidden = !tvVids.length && !discs.length;
     $('autoMode').disabled = scanning;
     $('autoMode').querySelector('.lbl').textContent = scanning ? 'Reading…' : 'Read Title Cards';
-    $('autoMode').title = scanning ? 'Shelf is reading title cards right now' : 'Look at the title card inside each of your ' + tvVids.length + ' TV video' + (tvVids.length === 1 ? '' : 's') + ' to see which episodes it really holds. Shelf asks first.';
+    $('autoMode').title = scanning ? 'Shelf is reading title cards right now' : !tvVids.length ? 'Read the title on the screen of ' + discs.length + (discs.length === 1 ? ' video' : ' videos') + ' named by a disc, and look it up. Shelf asks first.' : 'Look at the title card inside each of your ' + tvVids.length + ' TV video' + (tvVids.length === 1 ? '' : 's') + ' to see which episodes it really holds. Shelf asks first.';
     $('retryBtn').hidden = !items.some(function (i) { return i.status === 'error' && !i.needsKey && (i.kind !== 'track' || music.readable(i)); });
     $('allCount').textContent = items.length.toLocaleString();
     $('reviewCount').textContent = review.toLocaleString();
@@ -1768,9 +1783,12 @@
   }
   // Read Title Cards: every TV video not read yet (or all of them again, if they all have been).
   function autoMode() {
-    if (scanning) return;
+    if (scanning) return null;
+    // Videos named by a disc first: they're a question of their own (which movie, not which episode).
+    var discs = discUi.toRead();
+    if (discs.length) return discUi.read(discs).then(function (ok) { if (ok && tvVideos().some(function (i) { return !i.cards; })) autoMode(); });
     var all = tvVideos(), unread = all.filter(function (i) { return !i.cards; });
-    readCardsOf(unread.length ? unread : all, false);
+    return readCardsOf(unread.length ? unread : all, false);
   }
   on('autoMode', 'click', autoMode);
   // A video the read didn't recognise: no episode at all, or only the number in its name to go by, or one that still
@@ -2182,6 +2200,13 @@
     linkedVideo: linkedVideo, native: native, pad2: pad2, plainError: plainError, prepareRename: renameUi.prepareRename,
     render: render, settings: settings, toast: toast, tvService: tvService, undo: undo, work: work, workErr: workErr,
     get items() { return items; }, get selectedId() { return selectedId; }, get fixUi() { return fixUi; }
+  });
+
+  // ---------- Videos named by the disc they came from (js/discui.js) ----------
+  discUi = window.ShelfDiscUi({
+    S: S, busy: busy, followVideo: followVideo, itemById: itemById, native: native, plainError: plainError, reader: readerUi.reader, render: render,
+    scheduleRender: scheduleRender, settings: settings, toast: toast, undo: undo,
+    get items() { return items; }, get scanning() { return scanning; }, set scanning(v) { scanning = v; }
   });
 
   // ---------- Quick picks, fixing a file by hand, and splitting (js/fixui.js) ----------

@@ -20,6 +20,7 @@ Shelf is built to know as little about you as possible.
 | What | Sent to | Why |
 |---|---|---|
 | Movie title and year, e.g. `Charade` + `1963` | [TMDB](https://www.themoviedb.org) | To find the right movie |
+| For a video named by the disc it was copied from: words on its screen that look like a title (Shelf asks first) | [TMDB](https://www.themoviedb.org) | To find which movie it is |
 | Show title, e.g. `Bonanza` | [TMDB](https://www.themoviedb.org), [TheTVDB](https://thetvdb.com) or [TVmaze](https://www.tvmaze.com), whichever matches your episode order | To find the show and its episode list |
 | Requests for poster images (optional, can be turned off) | TMDB / TVmaze image servers | To show posters |
 | Your TMDB key | TMDB only | TMDB requires it |
@@ -60,7 +61,9 @@ Settings → TV.)
 - **Read Title Cards** and **Deep Scan** read each video's running time and decode moments of
   the video in memory and read the words on them with a reader that ships inside Shelf, on your graphics card or
   processor. The frames Shelf shows you while it reads are only ever in memory too. No
-  pictures are written to disk, nothing is uploaded, and no data is downloaded for it.
+  pictures are written to disk, nothing is uploaded, and no data is downloaded for it. (The one exception is a
+  video named by its disc, like "title_t00.mkv": words on its screen that look like a title are sent to TMDB to find the movie.
+  The prompt says so.)
 - **Split…** asks before opening a video, then plays it inside Shelf (only that one file, through a
   private one-time link that stops working when the window closes) and reads it to suggest a cut.
 - **Check Video Health** reads the videos you pick (or the ones on your own server) to see if they play through. By

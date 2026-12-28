@@ -15,7 +15,7 @@ window.ShelfUndo = function (app) {
   var steps = [];
   // What your picks change on a file. (Shelf works the names out again from these.)
   var PICKED = ['kind', 'choice', 'candidates', 'confirmed', 'handPicked', 'checked', 'status', 'error', 'showStatus', 'showError', 'showAmbiguous',
-    'manualEp', 'split', 'wantSplit', 'marks', 'linkTo', 'unlinked', 'needsKey', 'soundPick'];
+    'manualEp', 'split', 'wantSplit', 'marks', 'linkTo', 'unlinked', 'needsKey', 'soundPick', 'extraOf', 'reel', 'notReel', 'handSearched'];
   function copyField(k, x) { return k === 'candidates' ? (x || []).slice() : x && typeof x === 'object' ? JSON.parse(JSON.stringify(x)) : x; }
   function fieldsOf(i) { var o = {}; PICKED.forEach(function (k) { o[k] = copyField(k, i[k]); }); return o; }
   function fieldsSig(f) { return JSON.stringify(PICKED.map(function (k) { return k === 'candidates' ? (f[k] || []).map(function (c) { return c && showIdKey(c); }) : f[k] === undefined ? null : f[k]; })); }
